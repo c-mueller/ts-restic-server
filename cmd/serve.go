@@ -162,7 +162,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 	}
 
 	if cfg.UI.Enabled {
-		if err := ui.RegisterRoutes(srv.Echo(), statsStore, backend, cfg.UI.Auth.Username, cfg.UI.Auth.Password); err != nil {
+		if err := ui.RegisterRoutes(srv.Echo(), statsStore, backend, logger, cfg.UI.Auth.Username, cfg.UI.Auth.Password); err != nil {
 			logger.Warn("failed to initialize web UI", zap.Error(err))
 		} else {
 			logger.Info("web UI enabled at /-/ui/")

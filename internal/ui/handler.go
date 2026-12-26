@@ -15,19 +15,21 @@ import (
 	"github.com/c-mueller/ts-restic-server/internal/stats"
 	"github.com/c-mueller/ts-restic-server/internal/storage"
 	"github.com/labstack/echo/v5"
+	"go.uber.org/zap"
 )
 
 // Handler serves the Web UI pages.
 type Handler struct {
 	store   *stats.Store
 	backend storage.Backend
+	logger  *zap.Logger
 	tmpls   map[string]*template.Template
 }
 
 // NewHandler creates a UI handler. If store is nil, every page shows
 // that stats are disabled. backend is required for lock operations.
-func NewHandler(store *stats.Store, backend storage.Backend) (*Handler, error) {
-	h := &Handler{store: store, backend: backend}
+func NewHandler(store *stats.Store, backend storage.Backend, logger *zap.Logger) (*Handler, error) {
+	h := &Handler{store: store, backend: backend, logger: logger}
 	if err := h.loadTemplates(); err != nil {
 		return nil, fmt.Errorf("load templates: %w", err)
 	}
@@ -225,8 +227,14 @@ func (h *Handler) DeleteLock(c *echo.Context) error {
 	}
 
 	if err := h.backend.DeleteBlob(repoCtx(repoPath), storage.BlobLocks, lockName); err != nil {
-		msg := fmt.Sprintf("Failed+to+delete+lock:+%s", err.Error())
-		return c.Redirect(http.StatusSeeOther, redirectURL+"?msg="+msg+"&type=danger")
+		// The error may name storage paths and servers, so only log it.
+		h.logger.Error("failed to delete lock",
+			zap.String("request_id", middleware.GetRequestID(c.Request().Context())),
+			zap.String("repo_path", repoPath),
+			zap.String("lock", lockName),
+			zap.Error(err),
+		)
+		return c.Redirect(http.StatusSeeOther, redirectURL+"?msg=Failed+to+delete+lock,+see+the+server+log&type=danger")
 	}
 
 	return c.Redirect(http.StatusSeeOther, redirectURL+"?msg=Lock+deleted+successfully&type=success")
@@ -234,8 +242,8 @@ func (h *Handler) DeleteLock(c *echo.Context) error {
 
 // RegisterRoutes registers the UI routes on the Echo instance.
 // If auth is configured (non-empty username), Basic Auth is applied.
-func RegisterRoutes(e *echo.Echo, store *stats.Store, backend storage.Backend, authUser, authPass string) error {
-	h, err := NewHandler(store, backend)
+func RegisterRoutes(e *echo.Echo, store *stats.Store, backend storage.Backend, logger *zap.Logger, authUser, authPass string) error {
+	h, err := NewHandler(store, backend, logger)
 	if err != nil {
 		return err
 	}

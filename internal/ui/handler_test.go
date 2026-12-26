@@ -3,6 +3,7 @@ package ui
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -16,6 +17,8 @@ import (
 	"github.com/c-mueller/ts-restic-server/internal/storage"
 	"github.com/c-mueller/ts-restic-server/internal/storage/filesystem"
 	"github.com/labstack/echo/v5"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 )
 
 const statsDisabledHint = "stats.enabled"
@@ -23,7 +26,7 @@ const statsDisabledHint = "stats.enabled"
 func serveUI(t *testing.T, store *stats.Store, path string) string {
 	t.Helper()
 	e := echo.New()
-	if err := RegisterRoutes(e, store, nil, "", ""); err != nil {
+	if err := RegisterRoutes(e, store, nil, zap.NewNop(), "", ""); err != nil {
 		t.Fatalf("RegisterRoutes: %v", err)
 	}
 	req := httptest.NewRequest(http.MethodGet, path, nil)
@@ -87,7 +90,7 @@ func TestDeleteLock_OnlyDeletesLocksOfTheRepo(t *testing.T) {
 	}
 
 	e := echo.New()
-	if err := RegisterRoutes(e, nil, backend, "", ""); err != nil {
+	if err := RegisterRoutes(e, nil, backend, zap.NewNop(), "", ""); err != nil {
 		t.Fatal(err)
 	}
 	post := func(target, lock string) int {
@@ -119,6 +122,31 @@ func TestDeleteLock_OnlyDeletesLocksOfTheRepo(t *testing.T) {
 	}
 }
 
+func TestDeleteLock_KeepsErrorDetailsInTheLog(t *testing.T) {
+	dir := t.TempDir()
+	backend, err := filesystem.New(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	core, logs := observer.New(zap.ErrorLevel)
+	e := echo.New()
+	if err := RegisterRoutes(e, nil, backend, zap.New(core), "", ""); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/-/ui/repos/missing/delete-lock", strings.NewReader("lock_name=abcd&csrf_token=t"))
+	req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationForm)
+	req.AddCookie(&http.Cookie{Name: "csrf_token", Value: "t"})
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, req)
+
+	if got := rec.Header().Get("Location"); !strings.Contains(got, "type=danger") || strings.Contains(got, filepath.Base(dir)) {
+		t.Errorf("redirect to %q, want a failure without the storage path", got)
+	}
+	if logs.Len() != 1 || !strings.Contains(fmt.Sprint(logs.All()[0].ContextMap()["error"]), dir) {
+		t.Errorf("log = %v, want one entry with the backend error", logs.All())
+	}
+}
+
 func TestRepoLinks_EscapeRepoPath(t *testing.T) {
 	store, err := stats.New(filepath.Join(t.TempDir(), "stats.db"))
 	if err != nil {
@@ -141,7 +169,7 @@ func TestRepoLinks_EscapeRepoPath(t *testing.T) {
 		t.Fatal(err)
 	}
 	e := echo.New()
-	if err := RegisterRoutes(e, store, backend, "", ""); err != nil {
+	if err := RegisterRoutes(e, store, backend, zap.NewNop(), "", ""); err != nil {
 		t.Fatal(err)
 	}
 	get := func(target string) string {
@@ -173,7 +201,7 @@ func TestRepoLinks_EscapeRepoPath(t *testing.T) {
 func TestDeleteLock_LimitsBody(t *testing.T) {
 	t.Setenv("TMPDIR", t.TempDir())
 	e := echo.New()
-	if err := RegisterRoutes(e, nil, nil, "", ""); err != nil {
+	if err := RegisterRoutes(e, nil, nil, zap.NewNop(), "", ""); err != nil {
 		t.Fatal(err)
 	}
 	var body bytes.Buffer
