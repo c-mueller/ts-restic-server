@@ -301,14 +301,14 @@ func matchPath(rulePath, reqPath string) (int, bool) {
 }
 
 // matchIdentity checks if any of the rule's identities match any of the request identities.
-// "*" matches any identity.
+// "*" matches any identity. Letter case counts only in tags: DNS and logins ignore it.
 func matchIdentity(ruleIdentities []string, requestIdentities []string) bool {
 	for _, ri := range ruleIdentities {
 		if ri == "*" {
 			return true
 		}
 		for _, id := range requestIdentities {
-			if ri == id {
+			if ri == id || (strings.EqualFold(ri, id) && !strings.HasPrefix(id, "tag:")) {
 				return true
 			}
 		}

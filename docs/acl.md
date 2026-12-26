@@ -192,7 +192,7 @@ acl:
 | Option | Type | Description |
 |---|---|---|
 | `paths` | []string | Repository paths the rule applies to (prefix match) |
-| `identities` | []string | Identities to match. `"*"` = all. Single addresses only, no networks. |
+| `identities` | []string | Identities to match. `"*"` = all. Single addresses only, no networks. Letter case counts only in tags. |
 | `permission` | string | `deny`, `read-only`, `append-only`, or `full-access` |
 
 ### Disabling ACL

@@ -16,8 +16,8 @@ import (
 // ACL returns middleware that checks requests against the ACL engine.
 // If engine is nil, all requests are passed through (no-op).
 // System routes (/-/) bypass ACL by default. When metricsACLEnabled is
-// true, the /-/metrics endpoint is subject to ACL rules instead of its
-// own Basic Auth. When verboseDenials is true, denial responses include
+// true, the /-/metrics endpoint is subject to ACL rules on that path, in
+// addition to its own Basic Auth. When verboseDenials is true, denial responses include
 // identity details; when false, only a minimal error with request_id.
 // Server-side logging always includes full identity regardless.
 func ACL(engine *acl.Engine, logger *zap.Logger, verboseDenials, metricsACLEnabled bool) echo.MiddlewareFunc {
@@ -28,18 +28,18 @@ func ACL(engine *acl.Engine, logger *zap.Logger, verboseDenials, metricsACLEnabl
 		return func(c *echo.Context) error {
 			// System routes bypass ACL unless explicitly opted in.
 			reqPath := c.Request().URL.Path
+			repoPath := "/" + GetRepoPrefix(c.Request().Context())
 			if strings.HasPrefix(reqPath, "/-/") {
 				if !(metricsACLEnabled && strings.HasPrefix(reqPath, "/-/metrics")) {
 					return next(c)
 				}
+				repoPath = "/-/metrics"
 			}
 
 			identities := GetIdentity(c.Request().Context())
 			if len(identities) == 0 {
 				identities = []string{c.RealIP()}
 			}
-			repoPrefix := GetRepoPrefix(c.Request().Context())
-			repoPath := "/" + repoPrefix
 			op := classifyOperation(c.Request().Method, c.Request().URL.Path)
 
 			aclStart := time.Now()

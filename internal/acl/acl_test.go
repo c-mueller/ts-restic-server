@@ -541,6 +541,24 @@ func TestResolve_LongPathIsCheap(t *testing.T) {
 	}
 }
 
+func TestMatchIdentity_LetterCase(t *testing.T) {
+	for _, tt := range []struct {
+		rule, client string
+		want         bool
+	}{
+		{"nas.home.arpa", "NAS.home.arpa", true},
+		{"Alice@Example.com", "alice@example.com", true},
+		{"nas.home.arpa", "nas2.home.arpa", false},
+		{"tag:server", "tag:server", true},
+		{"tag:server", "tag:Server", false},
+		{"Tag:server", "tag:server", false},
+	} {
+		if got := matchIdentity([]string{tt.rule}, []string{"10.0.0.1", tt.client}); got != tt.want {
+			t.Errorf("rule %q, client %q: match = %v, want %v", tt.rule, tt.client, got, tt.want)
+		}
+	}
+}
+
 func TestResolve_AddressForms(t *testing.T) {
 	for _, id := range []string{"FD7A:115C:A1E0::1", "fd7a:115c:a1e0:0:0:0:0:1", "::ffff:10.0.0.1"} {
 		e, err := New(FullAccess, []Rule{{Paths: []string{"/"}, Identities: []string{id}, Permission: Deny}})

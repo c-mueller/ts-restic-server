@@ -232,3 +232,29 @@ func TestACLMiddleware_MinimalDenial_OmitsDetails(t *testing.T) {
 		t.Errorf("minimal denial should include 'access denied', got: %s", body)
 	}
 }
+
+func TestACLMiddleware_MetricsPath(t *testing.T) {
+	deny := acl.Rule{Paths: []string{"/-/metrics"}, Identities: []string{"10.0.0.1"}, Permission: acl.Deny}
+	for name, tt := range map[string]struct {
+		rules []acl.Rule
+		want  int
+	}{
+		"rule for the endpoint": {[]acl.Rule{deny}, http.StatusForbidden},
+		"root rule covers it":   {nil, http.StatusOK},
+	} {
+		engine, err := acl.New(acl.Deny, append(tt.rules, acl.Rule{Paths: []string{"/"}, Identities: []string{"*"}, Permission: acl.ReadOnly}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(http.MethodGet, "/-/metrics", nil)
+		req.RemoteAddr = "10.0.0.1:12345"
+		rec := httptest.NewRecorder()
+		ok := func(c *echo.Context) error { return c.NoContent(http.StatusOK) }
+		if err := ACL(engine, zap.NewNop(), true, true)(ok)(echo.New().NewContext(req, rec)); err != nil {
+			t.Fatal(err)
+		}
+		if rec.Code != tt.want {
+			t.Errorf("%s: status = %d, want %d", name, rec.Code, tt.want)
+		}
+	}
+}
