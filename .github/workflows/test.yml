@@ -21,9 +21,9 @@ jobs:
     name: Unit & Vet
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
 
@@ -33,7 +33,7 @@ jobs:
         run: go test -short -coverprofile=coverage-unit.out ./...
 
       - name: Upload coverage to Codecov
-        uses: codecov/codecov-action@v5
+        uses: codecov/codecov-action@v7
         with:
           files: coverage-unit.out
           flags: unit
@@ -55,15 +55,15 @@ jobs:
           - SMB
           - NFS
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
 
       - name: Install restic
         run: |
-          curl -fsSL https://github.com/restic/restic/releases/download/v0.17.3/restic_0.17.3_linux_amd64.bz2 \
+          curl -fsSL https://github.com/restic/restic/releases/download/v0.20.0/restic_0.20.0_linux_amd64.bz2 \
             | bunzip2 > /usr/local/bin/restic
           chmod +x /usr/local/bin/restic
           restic version
@@ -72,7 +72,7 @@ jobs:
         run: go test -v -run 'Test${{ matrix.backend }}Backend' -count=1 -timeout=10m -coverprofile=coverage-integration-${{ matrix.backend }}.out ./tests/integration/
 
       - name: Upload coverage to Codecov
-        uses: codecov/codecov-action@v5
+        uses: codecov/codecov-action@v7
         with:
           files: coverage-integration-${{ matrix.backend }}.out
           flags: integration,${{ matrix.backend }}
