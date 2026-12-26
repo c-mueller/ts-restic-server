@@ -38,7 +38,8 @@ func TestS3Backend(t *testing.T) {
 				"RUSTFS_ACCESS_KEY": accessKey,
 				"RUSTFS_SECRET_KEY": secretKey,
 			},
-			WaitingFor: wait.ForHTTP("/health").WithPort("9000"),
+			// /health answers before the S3 API accepts requests.
+			WaitingFor: wait.ForHTTP("/health/ready").WithPort("9000"),
 		},
 		Started: true,
 	})
