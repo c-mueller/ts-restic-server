@@ -1,8 +1,12 @@
 package api
 
 import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -51,17 +55,18 @@ func (h *Handler) GetBlob(c *echo.Context) error {
 
 	offset, length, rangeRequested := parseRange(c)
 
-	if rangeRequested {
-		// Get total size for range validation and Content-Range header
-		totalSize, err := h.Backend.StatBlob(ctx, t, name)
-		if err != nil {
-			if errors.Is(err, storage.ErrNotFound) {
-				return apiError(c, http.StatusNotFound, "not found", "")
-			}
-			h.Logger.Error("stat blob failed", zap.String("request_id", reqID), zap.Error(err))
-			return apiError(c, http.StatusInternalServerError, "internal server error", "")
+	// Ranges need the size, and so does Content-Length: without that, a read
+	// error halfway would look like the end of the blob.
+	totalSize, err := h.Backend.StatBlob(ctx, t, name)
+	if err != nil {
+		if errors.Is(err, storage.ErrNotFound) {
+			return apiError(c, http.StatusNotFound, "not found", "")
 		}
+		h.Logger.Error("stat blob failed", zap.String("request_id", reqID), zap.Error(err))
+		return apiError(c, http.StatusInternalServerError, "internal server error", "")
+	}
 
+	if rangeRequested {
 		// Validate range start
 		if offset >= totalSize {
 			c.Response().Header().Set("Content-Range", fmt.Sprintf("bytes */%d", totalSize))
@@ -72,25 +77,9 @@ func (h *Handler) GetBlob(c *echo.Context) error {
 		if length <= 0 || offset+length > totalSize {
 			length = totalSize - offset
 		}
-
-		rc, err := h.Backend.GetBlob(ctx, t, name, offset, length)
-		if err != nil {
-			if errors.Is(err, storage.ErrNotFound) {
-				return apiError(c, http.StatusNotFound, "not found", "")
-			}
-			h.Logger.Error("get blob failed", zap.String("request_id", reqID), zap.Error(err))
-			return apiError(c, http.StatusInternalServerError, "internal server error", "")
-		}
-		defer rc.Close()
-
-		end := offset + length - 1
-		c.Response().Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", offset, end, totalSize))
-		c.Response().Header().Set("Content-Length", formatInt64(length))
-		c.Response().Header().Set("Accept-Ranges", "bytes")
-		return c.Stream(http.StatusPartialContent, "application/octet-stream", rc)
 	}
 
-	rc, err := h.Backend.GetBlob(ctx, t, name, 0, 0)
+	rc, err := h.Backend.GetBlob(ctx, t, name, offset, length)
 	if err != nil {
 		if errors.Is(err, storage.ErrNotFound) {
 			return apiError(c, http.StatusNotFound, "not found", "")
@@ -100,7 +89,14 @@ func (h *Handler) GetBlob(c *echo.Context) error {
 	}
 	defer rc.Close()
 
-	return c.Stream(http.StatusOK, "application/octet-stream", rc)
+	c.Response().Header().Set("Accept-Ranges", "bytes")
+	if !rangeRequested {
+		c.Response().Header().Set("Content-Length", formatInt64(totalSize))
+		return c.Stream(http.StatusOK, "application/octet-stream", rc)
+	}
+	c.Response().Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", offset, offset+length-1, totalSize))
+	c.Response().Header().Set("Content-Length", formatInt64(length))
+	return c.Stream(http.StatusPartialContent, "application/octet-stream", rc)
 }
 
 func (h *Handler) SaveBlob(c *echo.Context) error {
@@ -117,6 +113,22 @@ func (h *Handler) SaveBlob(c *echo.Context) error {
 
 	defer c.Request().Body.Close()
 
+	// Append-only clients never replace a blob, except for the rest of an
+	// aborted upload: its content does not match its name.
+	// shortcut: an upload that started before the blob existed can still replace
+	// it, use conditional writes in the backends if that ever matters.
+	if h.AppendOnly || middleware.IsAppendOnly(ctx) {
+		stored, err := h.isStored(ctx, t, name)
+		if err != nil {
+			h.Logger.Error("check for existing blob failed", zap.String("request_id", reqID), zap.Error(err))
+			return apiError(c, http.StatusInternalServerError, "internal server error", "")
+		}
+		if stored {
+			io.Copy(io.Discard, c.Request().Body) // lets the client finish its request
+			return c.NoContent(http.StatusOK)
+		}
+	}
+
 	err := h.Backend.SaveBlob(ctx, t, name, c.Request().Body)
 	if err != nil {
 		if errors.Is(err, storage.ErrQuotaExceeded) {
@@ -127,6 +139,27 @@ func (h *Handler) SaveBlob(c *echo.Context) error {
 	}
 
 	return c.NoContent(http.StatusOK)
+}
+
+// isStored reports whether a blob exists and is complete: restic names every
+// blob after the SHA-256 of its content.
+func (h *Handler) isStored(ctx context.Context, t storage.BlobType, name string) (bool, error) {
+	if _, err := h.Backend.StatBlob(ctx, t, name); err != nil {
+		if errors.Is(err, storage.ErrNotFound) {
+			return false, nil
+		}
+		return false, err
+	}
+	rc, err := h.Backend.GetBlob(ctx, t, name, 0, 0)
+	if err != nil {
+		return false, err
+	}
+	defer rc.Close()
+	hash := sha256.New()
+	if _, err := io.Copy(hash, rc); err != nil {
+		return false, err
+	}
+	return strings.EqualFold(hex.EncodeToString(hash.Sum(nil)), name), nil
 }
 
 func (h *Handler) DeleteBlob(c *echo.Context) error {

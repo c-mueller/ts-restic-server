@@ -1,7 +1,9 @@
 package api
 
 import (
+	"bytes"
 	"errors"
+	"io"
 	"net/http"
 	"strconv"
 
@@ -43,11 +45,25 @@ func (h *Handler) GetConfig(c *echo.Context) error {
 	return c.Stream(http.StatusOK, "application/octet-stream", rc)
 }
 
+// maxConfigSize is far above the roughly 150 bytes of a restic config.
+const maxConfigSize = 1 << 20
+
 func (h *Handler) SaveConfig(c *echo.Context) error {
 	ctx := c.Request().Context()
 	reqID := middleware.GetRequestID(ctx)
 
 	defer c.Request().Body.Close()
+
+	// Read the body first: a slow upload must not outdate the check below.
+	data, err := io.ReadAll(http.MaxBytesReader(c.Response(), c.Request().Body, maxConfigSize))
+	if err != nil {
+		if tooLarge := (*http.MaxBytesError)(nil); errors.As(err, &tooLarge) {
+			return apiError(c, http.StatusRequestEntityTooLarge, "request entity too large", "the config is too large")
+		}
+		return apiError(c, http.StatusBadRequest, "bad request", "could not read the request body")
+	}
+	h.configMu.Lock()
+	defer h.configMu.Unlock()
 
 	// Append-only clients may create the config but not replace it: a
 	// replaced config locks everyone out of the repository.
@@ -62,7 +78,7 @@ func (h *Handler) SaveConfig(c *echo.Context) error {
 		}
 	}
 
-	err := h.Backend.SaveConfig(ctx, c.Request().Body)
+	err = h.Backend.SaveConfig(ctx, bytes.NewReader(data))
 	if err != nil {
 		if errors.Is(err, storage.ErrQuotaExceeded) {
 			return apiError(c, http.StatusInsufficientStorage, "quota exceeded", "storage quota has been exceeded")

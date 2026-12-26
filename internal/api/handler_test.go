@@ -3,12 +3,19 @@ package api
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"testing/iotest"
+	"time"
 
+	"github.com/c-mueller/ts-restic-server/internal/config"
 	"github.com/c-mueller/ts-restic-server/internal/middleware"
 	"github.com/c-mueller/ts-restic-server/internal/storage"
 	"github.com/c-mueller/ts-restic-server/internal/storage/memory"
@@ -491,5 +498,208 @@ func TestListBlobs_V2_WithData(t *testing.T) {
 		if blob.Size != wantSize {
 			t.Errorf("blob %s size = %d, want %d", blob.Name, blob.Size, wantSize)
 		}
+	}
+}
+
+func TestSaveBlob_AppendOnly_NeverReplaces(t *testing.T) {
+	h := setupTestHandlerWithQuota(true, 1024*1024)
+	initRepo(t, h)
+	const content = "original"
+	name := fmt.Sprintf("%x", sha256.Sum256([]byte(content)))
+	post := func(body string) {
+		t.Helper()
+		c, rec := newContextWithBody(http.MethodPost, "/data/"+name, []byte(body))
+		c.SetPathValues(echo.PathValues{{Name: "type", Value: "data"}, {Name: "name", Value: name}})
+		if err := h.SaveBlob(c); err != nil {
+			t.Fatal(err)
+		}
+		if rec.Code != http.StatusOK {
+			t.Errorf("upload %q: status = %d, want 200", body, rec.Code)
+		}
+	}
+	stored := func() string {
+		rc, err := h.Backend.GetBlob(context.Background(), storage.BlobData, name, 0, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, _ := io.ReadAll(rc)
+		return string(got)
+	}
+
+	// The rest of an aborted upload must not stop the retry.
+	if err := h.Backend.SaveBlob(context.Background(), storage.BlobData, name, strings.NewReader("orig")); err != nil {
+		t.Fatal(err)
+	}
+	for _, body := range []string{content, content, "replaced", "", "longer than before"} {
+		post(body)
+		if got := stored(); got != content {
+			t.Fatalf("after upload %q the blob is %q, want %q", body, got, content)
+		}
+	}
+}
+
+// brokenStat fails every lookup with an error that does not mean "not found".
+type brokenStat struct{ storage.Backend }
+
+func (brokenStat) StatBlob(context.Context, storage.BlobType, string) (int64, error) {
+	return 0, errors.New("timeout")
+}
+
+func TestSaveBlob_AppendOnly_FailedLookupDoesNotWrite(t *testing.T) {
+	h := setupTestHandlerWithQuota(true, 1024*1024)
+	initRepo(t, h)
+	memoryBackend := h.Backend
+	h.Backend = brokenStat{memoryBackend}
+
+	c, rec := newContextWithBody(http.MethodPost, "/data/abcd", []byte("x"))
+	c.SetPathValues(echo.PathValues{{Name: "type", Value: "data"}, {Name: "name", Value: "abcd"}})
+	if err := h.SaveBlob(c); err != nil {
+		t.Fatal(err)
+	}
+	if rec.Code != http.StatusInternalServerError {
+		t.Errorf("status = %d, want 500", rec.Code)
+	}
+	if _, err := memoryBackend.StatBlob(context.Background(), storage.BlobData, "abcd"); !errors.Is(err, storage.ErrNotFound) {
+		t.Errorf("blob must not be written, StatBlob error = %v", err)
+	}
+}
+
+// A config that appears while an append-only client is still uploading its own
+// must survive.
+func TestSaveConfig_AppendOnly_SlowUploadDoesNotReplace(t *testing.T) {
+	h := setupTestHandlerWithQuota(true, 1024*1024)
+	initRepo(t, h)
+
+	body, upload := io.Pipe()
+	c, rec := newContextWithBody(http.MethodPost, "/config", nil)
+	c.Request().Body = body
+	done := make(chan error)
+	go func() { done <- h.SaveConfig(c) }()
+
+	upload.Write([]byte("slow"))
+	if err := h.Backend.SaveConfig(context.Background(), bytes.NewReader([]byte("first"))); err != nil {
+		t.Fatal(err)
+	}
+	upload.Close()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if rec.Code != http.StatusForbidden {
+		t.Errorf("status = %d, want 403", rec.Code)
+	}
+	rc, err := h.Backend.GetConfig(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := io.ReadAll(rc); string(got) != "first" {
+		t.Errorf("config = %q, want %q", got, "first")
+	}
+}
+
+func TestSaveConfig_TooLarge(t *testing.T) {
+	h := setupTestHandlerWithQuota(false, 10*maxConfigSize)
+	initRepo(t, h)
+	c, rec := newContextWithBody(http.MethodPost, "/config", make([]byte, maxConfigSize+1))
+	if err := h.SaveConfig(c); err != nil {
+		t.Fatal(err)
+	}
+	if rec.Code != http.StatusRequestEntityTooLarge {
+		t.Errorf("status = %d, want 413", rec.Code)
+	}
+}
+
+// brokenRead fails after the first bytes of a blob.
+type brokenRead struct{ storage.Backend }
+
+func (b brokenRead) GetBlob(context.Context, storage.BlobType, string, int64, int64) (io.ReadCloser, error) {
+	return io.NopCloser(io.MultiReader(strings.NewReader("par"), iotest.ErrReader(errors.New("connection lost")))), nil
+}
+
+// brokenOpen cannot open a blob.
+type brokenOpen struct{ storage.Backend }
+
+func (brokenOpen) GetBlob(context.Context, storage.BlobType, string, int64, int64) (io.ReadCloser, error) {
+	return nil, errors.New("connection lost")
+}
+
+func TestGetBlob_ReadErrorIsNotTheEnd(t *testing.T) {
+	backend := memory.New(1024)
+	if err := backend.CreateRepo(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := backend.SaveBlob(context.Background(), storage.BlobData, "abcd", strings.NewReader("partial")); err != nil {
+		t.Fatal(err)
+	}
+	e := echo.New()
+	RegisterRoutes(e, brokenRead{backend}, zap.NewNop(), false, nil, nil, false, config.MetricsConfig{}, 0, true)
+	srv := httptest.NewServer(e)
+	defer srv.Close()
+
+	resp, err := http.Get(srv.URL + "/data/abcd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if body, err := io.ReadAll(resp.Body); err == nil {
+		t.Errorf("read %q without an error, want the client to notice the missing rest", body)
+	}
+}
+
+func TestSaveBlob_AppendOnly_FailedReadDoesNotWrite(t *testing.T) {
+	h := setupTestHandlerWithQuota(true, 1024*1024)
+	initRepo(t, h)
+	memoryBackend := h.Backend
+	const content = "original"
+	name := fmt.Sprintf("%x", sha256.Sum256([]byte(content)))
+	if err := memoryBackend.SaveBlob(context.Background(), storage.BlobData, name, strings.NewReader(content)); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, broken := range []storage.Backend{brokenRead{memoryBackend}, brokenOpen{memoryBackend}} {
+		h.Backend = broken
+		c, rec := newContextWithBody(http.MethodPost, "/data/"+name, []byte("replaced"))
+		c.SetPathValues(echo.PathValues{{Name: "type", Value: "data"}, {Name: "name", Value: name}})
+		if err := h.SaveBlob(c); err != nil {
+			t.Fatal(err)
+		}
+		if rec.Code != http.StatusInternalServerError {
+			t.Errorf("%T: status = %d, want 500", broken, rec.Code)
+		}
+		rc, err := memoryBackend.GetBlob(context.Background(), storage.BlobData, name, 0, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, _ := io.ReadAll(rc); string(got) != content {
+			t.Errorf("%T: blob = %q, want %q", broken, got, content)
+		}
+	}
+}
+
+// slowStat leaves time for a second request between the check and the write.
+type slowStat struct{ storage.Backend }
+
+func (b slowStat) StatConfig(ctx context.Context) (int64, error) {
+	size, err := b.Backend.StatConfig(ctx)
+	time.Sleep(50 * time.Millisecond)
+	return size, err
+}
+
+func TestSaveConfig_AppendOnly_OneOfTwoWins(t *testing.T) {
+	h := setupTestHandlerWithQuota(true, 1024*1024)
+	initRepo(t, h)
+	h.Backend = slowStat{h.Backend}
+
+	codes := make(chan int)
+	for range 2 {
+		go func() {
+			c, rec := newContextWithBody(http.MethodPost, "/config", []byte("config"))
+			if err := h.SaveConfig(c); err != nil {
+				t.Error(err)
+			}
+			codes <- rec.Code
+		}()
+	}
+	if a, b := <-codes, <-codes; a+b != http.StatusOK+http.StatusForbidden {
+		t.Errorf("status = %d and %d, want 200 and 403", a, b)
 	}
 }
