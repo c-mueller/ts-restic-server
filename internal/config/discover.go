@@ -1,7 +1,9 @@
 package config
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 )
@@ -17,9 +19,11 @@ var configFileNames = []string{"config.yaml", "config.yml"}
 //
 // If explicit is non-empty it must point to an existing regular file.
 // Otherwise each directory in searchDirs is checked for config.yaml and then
-// config.yml; the first regular file found wins. An empty path with a nil
-// error means no config file exists and defaults plus environment variables
-// apply.
+// config.yml; the first regular file found wins. If there is none, but one of
+// the paths exists or cannot be checked, that is an error: the server must not
+// start without the settings of a config it cannot read. An empty path with a
+// nil error means no config file exists and defaults plus environment
+// variables apply.
 func FindConfigFile(explicit string, searchDirs []string) (string, error) {
 	if explicit != "" {
 		info, err := os.Stat(explicit)
@@ -32,13 +36,23 @@ func FindConfigFile(explicit string, searchDirs []string) (string, error) {
 		return explicit, nil
 	}
 
+	var unusable error
 	for _, dir := range searchDirs {
 		for _, name := range configFileNames {
-			p := filepath.Join(dir, name)
-			if info, err := os.Stat(p); err == nil && info.Mode().IsRegular() {
+			p, err := FindConfigFile(filepath.Join(dir, name), nil)
+			if err == nil {
 				return p, nil
+			}
+			if errors.Is(err, fs.ErrNotExist) {
+				// A symlink without a target is there, but not usable.
+				if _, err := os.Lstat(filepath.Join(dir, name)); err != nil {
+					continue
+				}
+			}
+			if unusable == nil {
+				unusable = err
 			}
 		}
 	}
-	return "", nil
+	return "", unusable
 }

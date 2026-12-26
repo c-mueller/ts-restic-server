@@ -197,7 +197,11 @@ acl:
 
 ### Disabling ACL
 
-The ACL is disabled when neither an `acl:` block nor `acl_file` is configured. Without ACL, all requests are allowed.
+The ACL is disabled when neither an `acl:` block nor `acl_file` is configured. Without ACL, all requests are allowed. An `acl:` block without `default_role`, even an empty one, is a startup error.
+
+### Metrics Endpoint
+
+With `metrics.acl_enabled: true`, `/-/metrics` needs `read-only` on the path `/-/metrics`. Rules on `/` cover it, a rule on `/-/metrics` itself is more specific.
 
 ## Trusted Proxies
 

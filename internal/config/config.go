@@ -2,10 +2,12 @@ package config
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"net"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 
 	"github.com/c-mueller/ts-restic-server/internal/middleware"
@@ -190,6 +192,9 @@ func bindEnv(t reflect.Type, prefix string) (map[string]any, error) {
 }
 
 func Load(envLenient bool) (*Config, error) {
+	// Before anything else adds keys. The second check finds an empty "acl:".
+	aclInFile := viper.InConfig("acl") || slices.Contains(viper.AllKeys(), "acl")
+
 	SetDefaults()
 	sections, err := bindEnv(reflect.TypeFor[Config](), "")
 	if err != nil {
@@ -207,8 +212,9 @@ func Load(envLenient bool) (*Config, error) {
 
 	// Viper allocates the ACL struct even when no acl: block is present,
 	// because acl.identity_cache_size and acl.verbose_denials have defaults.
-	// Normalize to nil if none of the fields without a default are set.
-	if cfg.ACL != nil && cfg.ACL.DefaultRole == "" && len(cfg.ACL.Rules) == 0 && len(cfg.ACL.TrustedProxies) == 0 && cfg.ACL.DNSServer == "" && cfg.ACL.RDNSCacheTTL == 0 {
+	// Normalize to nil if none of the fields without a default are set. A
+	// block in the file always counts, validation rejects an incomplete one.
+	if !aclInFile && cfg.ACL != nil && cfg.ACL.DefaultRole == "" && len(cfg.ACL.Rules) == 0 && len(cfg.ACL.TrustedProxies) == 0 && cfg.ACL.DNSServer == "" && cfg.ACL.RDNSCacheTTL == 0 {
 		cfg.ACL = nil
 	}
 
@@ -355,6 +361,18 @@ func (c *Config) Validate() error {
 		}
 	}
 
+	return nil
+}
+
+// ValidateForServe rejects protection that is only half configured. The init
+// command does not check it: a password may exist only in serve's environment.
+func (c *Config) ValidateForServe() error {
+	if c.Metrics.Enabled && c.Metrics.ACLEnabled && c.ACL == nil {
+		return errors.New("metrics.acl_enabled needs an ACL (acl or acl_file)")
+	}
+	if c.UI.Enabled && (c.UI.Auth.Username == "") != (c.UI.Auth.Password == "") {
+		return errors.New("ui.auth needs both username and password, or neither for a web UI without login")
+	}
 	return nil
 }
 

@@ -113,6 +113,32 @@ func TestFindConfigFile_IgnoresDirectoryNamedConfig(t *testing.T) {
 	}
 }
 
+func TestFindConfigFile_UnusableConfigIsAnError(t *testing.T) {
+	directory, dangling := t.TempDir(), t.TempDir()
+	if err := os.Mkdir(filepath.Join(directory, "config.yaml"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("missing", filepath.Join(dangling, "config.yaml")); err != nil {
+		t.Skipf("symlink not supported: %v", err)
+	}
+	// Any error other than "does not exist" counts, like a missing permission
+	// for the directory. This one also occurs for root.
+	notADir := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(notADir, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{directory, dangling, notADir} {
+		if got, err := FindConfigFile("", []string{dir, t.TempDir()}); err == nil {
+			t.Errorf("%s: got %q without an error", dir, got)
+		}
+		other := t.TempDir()
+		want := touch(t, other, "config.yaml")
+		if got, err := FindConfigFile("", []string{dir, other}); err != nil || got != want {
+			t.Errorf("%s: got %q, %v, want the usable config %q", dir, got, err, want)
+		}
+	}
+}
+
 func TestFindConfigFile_NothingFound(t *testing.T) {
 	got, err := FindConfigFile("", []string{t.TempDir(), t.TempDir()})
 	if err != nil {

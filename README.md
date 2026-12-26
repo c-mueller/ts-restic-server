@@ -170,7 +170,7 @@ metrics:
   enabled: true
   password: ""            # if set, /-/metrics requires Basic Auth (user: prometheus)
   per_host_enabled: true  # per-identity/repo-path metrics (disable to reduce cardinality)
-  acl_enabled: false      # route /-/metrics through ACL instead of Basic Auth
+  acl_enabled: false      # check /-/metrics against the ACL (rule path "/-/metrics"), needs an ACL
 
 stats:
   enabled: false           # per-repo traffic stats (SQLite)
@@ -179,7 +179,7 @@ stats:
 ui:
   enabled: false           # web UI at /-/ui/
   auth:
-    username: ""
+    username: ""         # set both or neither, neither = no login
     password: ""
 
 storage:

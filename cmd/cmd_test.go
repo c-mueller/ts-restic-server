@@ -76,6 +76,16 @@ func TestServe_BrokenConfigFails(t *testing.T) {
 	assertErrContains(t, err, "reading config file")
 }
 
+func TestHalfUILogin_StopsServeButNotInit(t *testing.T) {
+	p := writeConfig(t, "listen_mode: tailscale\n"+
+		"tailscale:\n  hostname: test-node\n  state_dir: "+t.TempDir()+"\n"+
+		"storage:\n  backend: memory\n"+
+		"ui:\n  enabled: true\n  auth:\n    username: admin\n")
+	assertErrContains(t, run(t, "", "serve", "--config", p), "ui.auth")
+	// The password may come from the environment of serve.
+	assertErrContains(t, run(t, "", "init", "--config", p), "no auth key")
+}
+
 func TestServe_TailscaleWithoutStateOrKeyFails(t *testing.T) {
 	stateDir := t.TempDir()
 	err := run(t, "", "serve", "--config", tailscaleConfig(t, stateDir))

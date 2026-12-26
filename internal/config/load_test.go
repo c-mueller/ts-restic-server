@@ -47,6 +47,12 @@ func TestLoad_WithACLBlock_ACLEnabledWithDefaults(t *testing.T) {
 // loadYAML loads content the way the commands do, with RESTIC_* variables.
 func loadYAML(t *testing.T, content string) (*Config, error) {
 	t.Helper()
+	readYAML(t, content)
+	return Load(false)
+}
+
+func readYAML(t *testing.T, content string) {
+	t.Helper()
 	viper.Reset()
 	t.Cleanup(viper.Reset)
 	viper.SetEnvPrefix("RESTIC")
@@ -55,7 +61,6 @@ func loadYAML(t *testing.T, content string) (*Config, error) {
 	if err := viper.ReadConfig(strings.NewReader(content)); err != nil {
 		t.Fatal(err)
 	}
-	return Load(false)
 }
 
 func TestLoad_Priority(t *testing.T) {
@@ -74,6 +79,7 @@ func TestLoad_Priority(t *testing.T) {
 	if err := flags.Parse([]string{"--log-level=debug"}); err != nil {
 		t.Fatal(err)
 	}
+	readYAML(t, file)
 	if err := viper.BindPFlag("log_level", flags.Lookup("log-level")); err != nil {
 		t.Fatal(err)
 	}
@@ -211,9 +217,36 @@ func TestLoad_RejectsWhatWouldBeIgnored(t *testing.T) {
 		"wildcard in identity":  "acl: {default_role: deny, rules: [{paths: [/], identities: ['*.example.com'], permission: deny}]}",
 		"value for a section":   "ui: true",
 		"network as identity":   "acl: {default_role: deny, rules: [{paths: [/], identities: [10.0.0.0/8], permission: deny}]}",
+		"acl without role":      "acl: {verbose_denials: false}",
+		"acl without options":   "acl: {}",
+		"empty acl":             "acl:",
+		"acl and acl_file":      "acl:\nacl_file: " + writeACLFile(t, "default_role: deny"),
 	} {
 		if _, err := loadYAML(t, content); err == nil {
 			t.Errorf("%s: want an error for %q", name, content)
+		}
+	}
+}
+
+func TestValidateForServe(t *testing.T) {
+	aclFile := writeACLFile(t, "default_role: deny")
+	for content, ok := range map[string]bool{
+		"metrics: {acl_enabled: true}":                                  false,
+		"metrics: {acl_enabled: true}\nacl: {default_role: deny}":       true,
+		"metrics: {acl_enabled: true}\nacl_file: " + aclFile:            true,
+		"metrics: {enabled: false, acl_enabled: true}":                  true,
+		"ui: {enabled: true, auth: {password: value}}":                  false,
+		"ui: {enabled: true, auth: {username: admin}}":                  false,
+		"ui: {enabled: true, auth: {username: admin, password: value}}": true,
+		"ui: {enabled: true}":                                           true,
+		"ui: {auth: {username: admin}}":                                 true,
+	} {
+		cfg, err := loadYAML(t, content)
+		if err != nil {
+			t.Fatalf("%q: %v", content, err)
+		}
+		if err := cfg.ValidateForServe(); (err == nil) != ok {
+			t.Errorf("%q: error = %v, want valid = %v", content, err, ok)
 		}
 	}
 }
