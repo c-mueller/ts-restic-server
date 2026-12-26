@@ -1,7 +1,6 @@
 package nfs
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -206,24 +205,31 @@ func (b *Backend) StatConfig(ctx context.Context) (int64, error) {
 }
 
 func (b *Backend) GetConfig(ctx context.Context) (io.ReadCloser, error) {
-	p := b.configPath(ctx)
-	var buf []byte
-	err := b.withTarget(func(t *gonfs.Target) error {
-		f, err := t.Open(p)
-		if err != nil {
-			if isNotFound(err) {
-				return storage.ErrNotFound
+	return b.read(b.configPath(ctx), "", 0, 0)
+}
+
+// read streams a file in chunks and opens it anew for each one: the
+// connection may have been replaced in between.
+// If the file does not exist, it reads fallback, unless that is empty.
+func (b *Backend) read(p, fallback string, offset, length int64) (io.ReadCloser, error) {
+	return storage.NewChunkReader(func(buf []byte, off int64) (n int, err error) {
+		err = b.withTarget(func(tgt *gonfs.Target) error {
+			f, err := tgt.Open(p)
+			if err != nil && fallback != "" && isNotFound(err) {
+				f, err = tgt.Open(fallback)
 			}
+			if err != nil {
+				if isNotFound(err) {
+					return storage.ErrNotFound
+				}
+				return err
+			}
+			defer f.Close()
+			n, err = storage.ReadChunk(f, buf, off)
 			return err
-		}
-		defer f.Close()
-		buf, err = io.ReadAll(f)
-		return err
-	})
-	if err != nil {
-		return nil, err
-	}
-	return io.NopCloser(bytes.NewReader(buf)), nil
+		})
+		return n, err
+	}, offset, length)
 }
 
 func (b *Backend) SaveConfig(ctx context.Context, data io.Reader) error {
@@ -272,42 +278,12 @@ func (b *Backend) StatBlob(ctx context.Context, t storage.BlobType, name string)
 }
 
 func (b *Backend) GetBlob(ctx context.Context, t storage.BlobType, name string, offset, length int64) (io.ReadCloser, error) {
-	p := b.blobPath(ctx, t, name)
-	var buf []byte
-	err := b.withTarget(func(tgt *gonfs.Target) error {
-		f, err := tgt.Open(p)
-		if err != nil {
-			if isNotFound(err) && t == storage.BlobData && len(name) >= 2 {
-				// Fallback: try unsharded path for pre-sharding data.
-				up := b.blobPathUnsharded(ctx, name)
-				f, err = tgt.Open(up)
-			}
-			if err != nil {
-				if isNotFound(err) {
-					return storage.ErrNotFound
-				}
-				return err
-			}
-		}
-		defer f.Close()
-
-		if offset > 0 {
-			if _, err := f.Seek(offset, io.SeekStart); err != nil {
-				return err
-			}
-		}
-
-		var reader io.Reader = f
-		if length > 0 {
-			reader = io.LimitReader(f, length)
-		}
-		buf, err = io.ReadAll(reader)
-		return err
-	})
-	if err != nil {
-		return nil, err
+	fallback := ""
+	if t == storage.BlobData {
+		// Pre-sharding data lies in the unsharded path.
+		fallback = b.blobPathUnsharded(ctx, name)
 	}
-	return io.NopCloser(bytes.NewReader(buf)), nil
+	return b.read(b.blobPath(ctx, t, name), fallback, offset, length)
 }
 
 func (b *Backend) SaveBlob(ctx context.Context, t storage.BlobType, name string, data io.Reader) error {
