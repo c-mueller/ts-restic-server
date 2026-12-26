@@ -3,6 +3,8 @@ package server
 import (
 	"context"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -65,4 +67,24 @@ func TestRun_GracefulShutdown(t *testing.T) {
 
 	cancel()
 	_ = ctx // avoid unused variable
+}
+
+func TestNew_AllowedHosts(t *testing.T) {
+	srv, err := New(&config.Config{ListenMode: "plain", AllowedHosts: []string{"backup.example.com"}},
+		memory.New(1024), zap.NewNop(), nil, nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for host, want := range map[string]int{
+		"backup.example.com": http.StatusNotFound, // no such repository
+		"other.example.com":  http.StatusMisdirectedRequest,
+	} {
+		req := httptest.NewRequest(http.MethodGet, "/config", nil)
+		req.Host = host
+		rec := httptest.NewRecorder()
+		srv.Echo().ServeHTTP(rec, req)
+		if rec.Code != want {
+			t.Errorf("Host %s: got %d, want %d", host, rec.Code, want)
+		}
+	}
 }

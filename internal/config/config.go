@@ -22,6 +22,7 @@ type Config struct {
 	ACLFile            string        `mapstructure:"acl_file"`
 	ACL                *ACLConfig    `mapstructure:"acl"`
 	MaxRequestBodySize string        `mapstructure:"max_request_body_size"`
+	AllowedHosts       []string      `mapstructure:"allowed_hosts"`
 	Metrics            MetricsConfig `mapstructure:"metrics"`
 	Stats              StatsConfig   `mapstructure:"stats"`
 	UI                 UIConfig      `mapstructure:"ui"`

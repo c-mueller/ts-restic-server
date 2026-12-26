@@ -42,6 +42,7 @@ func RegisterRoutes(e *echo.Echo, backend storage.Backend, logger *zap.Logger, a
 	e.Use(middleware.SecurityHeaders(tlsEnabled))
 	e.Use(middleware.RequestID())
 	e.Use(middleware.Logger(logger))
+	e.Use(middleware.RejectWebPages())
 	if identityMW != nil {
 		e.Use(identityMW)
 	}

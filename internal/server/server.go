@@ -47,6 +47,10 @@ func New(cfg *config.Config, backend storage.Backend, logger *zap.Logger, aclEng
 		verboseDenials = cfg.ACL.VerboseDenials
 	}
 	api.RegisterRoutes(e, backend, logger, cfg.AppendOnly, aclEngine, identityMW, cfg.ListenMode == "tailscale", cfg.Metrics, maxBodyBytes, verboseDenials)
+	// Last, so that a rejection is logged.
+	if len(cfg.AllowedHosts) > 0 {
+		e.Use(middleware.AllowedHosts(cfg.AllowedHosts))
+	}
 
 	return &Server{
 		cfg:      cfg,

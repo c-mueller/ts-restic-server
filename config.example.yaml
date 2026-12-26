@@ -4,6 +4,8 @@ append_only: false
 log_level: info
 shutdown_timeout: 30     # graceful shutdown timeout in seconds
 max_request_body_size: 256MB  # max HTTP request body size (e.g. 512KB, 256MB, 1GiB; KB/MB/GB = 1000-based, KiB/MiB/GiB = 1024-based)
+allowed_hosts: []        # host names under which clients may reach the server, e.g. [nas.home.arpa]; empty = any.
+                         # Keeps web pages from reading responses via DNS rebinding (plain mode). IPs and localhost always work.
 
 tailscale:
   hostname: restic-server
@@ -31,7 +33,7 @@ ui:
     password: ""
 
 # Environment variable substitution: use ${VAR_NAME} in any string value.
-# By default, missing variables cause a startup error.
+# By default, missing or empty variables cause a startup error.
 # Use --env-lenient to allow unresolved placeholders.
 
 storage:

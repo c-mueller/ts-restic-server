@@ -1,7 +1,9 @@
 package api
 
 import (
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -210,6 +212,33 @@ func TestPlainMode_AppendOnly_ConfigWriteOnce(t *testing.T) {
 	}
 }
 
+func TestPlainMode_AppendOnly_BlobWriteOnce(t *testing.T) {
+	name := fmt.Sprintf("%x", sha256.Sum256([]byte("original")))
+	for perm, want := range map[acl.Permission]string{
+		acl.AppendOnly: "original",
+		acl.FullAccess: "replaced",
+	} {
+		engine, _ := acl.New(acl.Deny, []acl.Rule{
+			{Paths: []string{"/"}, Identities: []string{"*"}, Permission: perm},
+		})
+		srv := setupACLServer(t, engine, false)
+		do := func(method, target, body string) string {
+			rec := httptest.NewRecorder()
+			srv.ServeHTTP(rec, httptest.NewRequest(method, target, strings.NewReader(body)))
+			if rec.Code != http.StatusOK {
+				t.Fatalf("%v: %s %s: got %d", perm, method, target, rec.Code)
+			}
+			return rec.Body.String()
+		}
+		do(http.MethodPost, "/host/?create=true", "")
+		do(http.MethodPost, "/host/keys/"+name, "original")
+		do(http.MethodPost, "/host/keys/"+name, "replaced")
+		if got := do(http.MethodGet, "/host/keys/"+name, ""); got != want {
+			t.Errorf("%v: blob = %q, want %q", perm, got, want)
+		}
+	}
+}
+
 func TestPlainMode_EmptySegments_MatchDeeperRule(t *testing.T) {
 	engine, _ := acl.New(acl.Deny, []acl.Rule{
 		{Paths: []string{"/team"}, Identities: []string{"*"}, Permission: acl.FullAccess},
@@ -322,5 +351,82 @@ func TestPlainMode_SystemRoutes_BypassACL(t *testing.T) {
 	srv.ServeHTTP(rec, req)
 	if rec.Code == http.StatusForbidden {
 		t.Fatal("system route /-/ui/ should bypass ACL even with default deny")
+	}
+}
+
+func TestPlainMode_DeleteRepo_KeepsProtectedReposBelow(t *testing.T) {
+	engine, _ := acl.New(acl.Deny, []acl.Rule{
+		{Paths: []string{"/team"}, Identities: []string{"*"}, Permission: acl.FullAccess},
+		{Paths: []string{"/team/archive"}, Identities: []string{"*"}, Permission: acl.AppendOnly},
+	})
+	srv := setupACLServer(t, engine, false)
+
+	for target, want := range map[string]int{
+		"/team":         http.StatusForbidden,
+		"/team/":        http.StatusForbidden,
+		"/team/archive": http.StatusForbidden,
+		"/team/other":   http.StatusNotFound,
+	} {
+		req := httptest.NewRequest(http.MethodDelete, target, nil)
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		if rec.Code != want {
+			t.Errorf("DELETE %s: got %d, want %d", target, rec.Code, want)
+		}
+	}
+}
+
+func TestWebPagesAreRejected(t *testing.T) {
+	srv := setupACLServer(t, nil, false)
+
+	for _, tt := range []struct {
+		header, value string
+		want          int
+	}{
+		{"", "", http.StatusOK}, // restic
+		{"Sec-Fetch-Site", "none", http.StatusOK},
+		{"Origin", "https://example.com", http.StatusForbidden},
+		{"Origin", "http://example.com", http.StatusForbidden}, // same host as the request
+		{"Origin", "null", http.StatusForbidden},
+		{"Sec-Fetch-Site", "cross-site", http.StatusForbidden},
+	} {
+		req := httptest.NewRequest(http.MethodPost, "/repo/?create=true", nil)
+		if tt.header != "" {
+			req.Header.Set(tt.header, tt.value)
+		}
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		if rec.Code != tt.want {
+			t.Errorf("%s %q: got %d, want %d", tt.header, tt.value, rec.Code, tt.want)
+		}
+	}
+}
+
+// The router, the ACL and the backend must read an escaped path the same way.
+func TestPlainMode_EscapedRepoPath(t *testing.T) {
+	engine, _ := acl.New(acl.Deny, []acl.Rule{
+		{Paths: []string{"/a,b"}, Identities: []string{"*"}, Permission: acl.FullAccess},
+		{Paths: []string{"/a,b/c"}, Identities: []string{"*"}, Permission: acl.Deny},
+	})
+	srv := setupACLServer(t, engine, false)
+	do := func(method, target string) int {
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, httptest.NewRequest(method, target, strings.NewReader("config")))
+		return rec.Code
+	}
+
+	for _, tt := range []struct {
+		method, target string
+		want           int
+	}{
+		{http.MethodPost, "/a%2Cb/?create=true", http.StatusOK},
+		{http.MethodPost, "/a%2Cb/config", http.StatusOK},
+		{http.MethodHead, "/a,b/config", http.StatusOK},
+		{http.MethodHead, "/a%2Cb%2Fconfig", http.StatusOK},
+		{http.MethodHead, "/a%2Cb%2Fc/config", http.StatusForbidden},
+	} {
+		if got := do(tt.method, tt.target); got != tt.want {
+			t.Errorf("%s %s: got %d, want %d", tt.method, tt.target, got, tt.want)
+		}
 	}
 }
