@@ -2,8 +2,6 @@ package integration
 
 import (
 	"context"
-	"fmt"
-	"net"
 	"runtime"
 	"testing"
 	"time"
@@ -17,17 +15,8 @@ import (
 func requireLinux(t *testing.T) {
 	t.Helper()
 	if runtime.GOOS != "linux" {
-		t.Skip("NFS container tests require Linux (host networking); skipping on " + runtime.GOOS)
+		t.Skip("NFS container tests connect to the container's IP, which requires Linux; skipping on " + runtime.GOOS)
 	}
-}
-
-func requirePortFree(t *testing.T, port int) {
-	t.Helper()
-	ln, err := net.Listen("tcp", fmt.Sprintf(":%d", port))
-	if err != nil {
-		t.Skipf("port %d is in use, skipping NFS test", port)
-	}
-	ln.Close()
 }
 
 func TestNFSBackend(t *testing.T) {
@@ -36,36 +25,36 @@ func TestNFSBackend(t *testing.T) {
 	requireDocker(t)
 	requireLinux(t)
 
-	requirePortFree(t, 111)
-	requirePortFree(t, 2049)
-
 	ctx := context.Background()
 
 	ctr, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
 		ContainerRequest: testcontainers.ContainerRequest{
-			Image: "erichough/nfs-server",
-			Env: map[string]string{
-				"NFS_EXPORT_0": "/nfsshare *(rw,sync,no_subtree_check,no_root_squash)",
+			FromDockerfile: testcontainers.FromDockerfile{
+				Context:   "testdata/nfs",
+				KeepImage: true,
 			},
-			Privileged: true,
 			HostConfigModifier: func(hc *container.HostConfig) {
-				hc.NetworkMode = "host"
+				// Ganesha opens files by handle.
+				hc.CapAdd = []string{"DAC_READ_SEARCH"}
 			},
-			WaitingFor: wait.ForListeningPort("2049/tcp").WithStartupTimeout(60 * time.Second),
+			WaitingFor: wait.ForLog("NFS SERVER INITIALIZED").WithStartupTimeout(60 * time.Second),
 		},
 		Started: true,
 	})
 	if err != nil {
-		t.Skipf("could not start NFS container: %v", err)
+		t.Fatalf("start NFS container: %v", err)
 	}
 	t.Cleanup(func() { ctr.Terminate(ctx) })
 
-	// Give NFS services time to register with the portmapper.
-	time.Sleep(3 * time.Second)
-
-	backend, err := nfsbackend.New("127.0.0.1", "/nfsshare", "restic-integration", 0, 0)
+	// The client asks the portmapper on port 111, so mapped ports do not work.
+	host, err := ctr.ContainerIP(ctx)
 	if err != nil {
-		t.Skipf("could not connect to NFS server: %v", err)
+		t.Fatalf("get container IP: %v", err)
+	}
+
+	backend, err := nfsbackend.New(host, "/nfsshare", "restic-integration", 0, 0)
+	if err != nil {
+		t.Fatalf("create nfs backend: %v", err)
 	}
 	t.Cleanup(func() { backend.Close() })
 

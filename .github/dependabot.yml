@@ -20,7 +20,7 @@ updates:
       actions:
         patterns: ["*"]
   - package-ecosystem: "docker"
-    directory: "/"
+    directories: ["/", "/tests/integration/testdata/nfs"]
     schedule:
       interval: "daily"
     groups:
