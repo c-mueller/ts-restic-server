@@ -1,6 +1,7 @@
 package rclone
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -199,8 +200,13 @@ func (b *Backend) GetBlob(ctx context.Context, t storage.BlobType, name string, 
 }
 
 func (b *Backend) SaveBlob(ctx context.Context, t storage.BlobType, name string, data io.Reader) error {
+	// Read the body first: rclone shows a half file while an upload hangs.
+	buf, err := io.ReadAll(data)
+	if err != nil {
+		return fmt.Errorf("read blob data: %w", err)
+	}
 	url := b.blobURL(ctx, t, name)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, data)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(buf))
 	if err != nil {
 		return err
 	}
@@ -284,7 +290,7 @@ func (b *Backend) setAuth(req *http.Request) {
 func (b *Backend) repoURL(ctx context.Context) string {
 	repo := middleware.GetRepoPrefix(ctx)
 	if repo != "" {
-		return b.endpoint + "/" + repo + "/"
+		return b.endpoint + "/" + middleware.EscapeRepoPath(repo) + "/"
 	}
 	return b.endpoint + "/"
 }

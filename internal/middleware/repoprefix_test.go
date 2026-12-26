@@ -234,3 +234,16 @@ func TestRepoPrefix_ErrorResponseSchema(t *testing.T) {
 		t.Error("data field should not be present for traversal error")
 	}
 }
+
+func TestCheckRulePath(t *testing.T) {
+	for _, p := range []string{"/", "/host", "host/", "/team//host", "/a b"} {
+		if err := CheckRulePath(p); err != nil {
+			t.Errorf("%q: unexpected error %v", p, err)
+		}
+	}
+	for _, p := range []string{"", "/host/../other", "/host/.", `/team\host`, "/host/data", "/config", "/host-*"} {
+		if CheckRulePath(p) == nil {
+			t.Errorf("%q: want an error, no request can match it", p)
+		}
+	}
+}

@@ -3,7 +3,9 @@ package middleware
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/c-mueller/ts-restic-server/internal/apierror"
@@ -31,6 +33,9 @@ func RepoPrefix() echo.MiddlewareFunc {
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
 		return func(c *echo.Context) error {
 			path := c.Request().URL.Path
+			// Echo routes on RawPath if it is set. The router has to see the
+			// same path as the ACL and the backends.
+			c.Request().URL.RawPath = ""
 
 			// System routes (e.g. /-/metrics) bypass repo prefix extraction.
 			if strings.HasPrefix(path, "/-/") {
@@ -85,6 +90,36 @@ func SplitRepoPath(p string) ([]string, error) {
 		segments = append(segments, seg)
 	}
 	return segments, nil
+}
+
+// CheckRulePath returns an error for an ACL rule path that RepoPrefix never
+// produces for a request, so the rule would have no effect.
+func CheckRulePath(p string) error {
+	if p == "" {
+		return errors.New("path is empty, use \"/\" for all repositories")
+	}
+	segments, err := SplitRepoPath(p)
+	if err != nil {
+		return err
+	}
+	for _, seg := range segments {
+		if knownSegments[seg] {
+			return fmt.Errorf("%q is part of a repository, rules apply to whole repositories", seg)
+		}
+		if strings.Contains(seg, "*") {
+			return errors.New("path must not contain wildcards, it already covers everything below it")
+		}
+	}
+	return nil
+}
+
+// EscapeRepoPath escapes each segment of a repository path for use in a URL.
+func EscapeRepoPath(p string) string {
+	segments := strings.Split(p, "/")
+	for i, seg := range segments {
+		segments[i] = url.PathEscape(seg)
+	}
+	return strings.Join(segments, "/")
 }
 
 // ContextWithRepoPrefix returns a new context with the given repo prefix set.
