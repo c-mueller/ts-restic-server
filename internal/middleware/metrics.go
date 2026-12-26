@@ -2,6 +2,7 @@ package middleware
 
 import (
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/c-mueller/ts-restic-server/internal/metrics"
@@ -37,7 +38,8 @@ func Metrics() echo.MiddlewareFunc {
 				if len(identities) > 0 {
 					identity = identities[0]
 				}
-				repoPath := "/" + GetRepoPrefix(c.Request().Context())
+				// A label with invalid UTF-8 panics, and the request misses in the log.
+				repoPath := strings.ToValidUTF8("/"+GetRepoPrefix(c.Request().Context()), "\uFFFD")
 
 				metrics.HostRequestsTotal.WithLabelValues(identity, repoPath, method).Inc()
 
