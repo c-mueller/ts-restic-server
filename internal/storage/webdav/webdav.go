@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"path"
 	"strings"
 
@@ -147,26 +146,22 @@ func (b *Backend) SaveBlob(ctx context.Context, t storage.BlobType, name string,
 }
 
 func (b *Backend) DeleteBlob(ctx context.Context, t storage.BlobType, name string) error {
+	// Remove reports success for a missing file too, so look first.
 	p := b.blobPath(ctx, t, name)
-	err := b.client.Remove(p)
+	_, err := b.client.Stat(p)
+	if isNotFound(err) && t == storage.BlobData && len(name) > 2 {
+		// Fallback: try unsharded path for pre-sharding data. With two
+		// characters that is a shard directory, and Remove is recursive.
+		p = b.blobPathUnsharded(ctx, name)
+		_, err = b.client.Stat(p)
+	}
+	if isNotFound(err) {
+		return storage.ErrNotFound
+	}
 	if err != nil {
-		if isNotFound(err) && t == storage.BlobData && len(name) >= 2 {
-			// Fallback: try unsharded path for pre-sharding data.
-			up := b.blobPathUnsharded(ctx, name)
-			if err := b.client.Remove(up); err != nil {
-				if isNotFound(err) {
-					return storage.ErrNotFound
-				}
-				return err
-			}
-			return nil
-		}
-		if isNotFound(err) {
-			return storage.ErrNotFound
-		}
 		return err
 	}
-	return nil
+	return b.client.Remove(p)
 }
 
 func (b *Backend) ListBlobs(ctx context.Context, t storage.BlobType) ([]storage.Blob, error) {
@@ -271,16 +266,8 @@ func (b *Backend) blobPathUnsharded(ctx context.Context, name string) string {
 	return b.pathJoin(ctx, "data", name)
 }
 
-// isNotFound checks if the error indicates a 404 / not-found condition.
+// isNotFound checks for the status 404. The error text is no help, it contains
+// the path that the client chose.
 func isNotFound(err error) bool {
-	if errors.Is(err, os.ErrNotExist) {
-		return true
-	}
-	var pe *os.PathError
-	if errors.As(err, &pe) && errors.Is(pe.Err, os.ErrNotExist) {
-		return true
-	}
-	// gowebdav may return errors containing "404" or "Not Found"
-	s := err.Error()
-	return strings.Contains(s, "404") || strings.Contains(s, "Not Found")
+	return gowebdav.IsErrNotFound(err)
 }

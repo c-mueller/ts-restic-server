@@ -227,10 +227,9 @@ func RunSuite(t *testing.T, newBackend func(t *testing.T) storage.Backend) {
 			t.Fatalf("CreateRepo: %v", err)
 		}
 		// Use a valid hex name so filesystem shard directories resolve correctly.
-		// Some backends (WebDAV) may return nil instead of ErrNotFound.
 		err := b.DeleteBlob(ctx, storage.BlobKeys, "deadbeef00000000")
-		if err != nil && !errors.Is(err, storage.ErrNotFound) {
-			t.Fatalf("DeleteBlob non-existent: want nil or ErrNotFound, got %v", err)
+		if !errors.Is(err, storage.ErrNotFound) {
+			t.Fatalf("DeleteBlob non-existent: want ErrNotFound, got %v", err)
 		}
 	})
 
