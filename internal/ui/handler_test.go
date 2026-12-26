@@ -1,10 +1,13 @@
 package ui
 
 import (
+	"bytes"
 	"errors"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -113,5 +116,79 @@ func TestDeleteLock_OnlyDeletesLocksOfTheRepo(t *testing.T) {
 	}
 	if _, err := backend.StatBlob(ctx, storage.BlobLocks, "bbbb"); !errors.Is(err, storage.ErrNotFound) {
 		t.Errorf("lock should be deleted, StatBlob error = %v", err)
+	}
+}
+
+func TestRepoLinks_EscapeRepoPath(t *testing.T) {
+	store, err := stats.New(filepath.Join(t.TempDir(), "stats.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	backend, err := filesystem.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const repo = "a?b#c,d/50%25"
+	if err := store.RecordWrite(repo, 1); err != nil {
+		t.Fatal(err)
+	}
+	ctx := repoCtx(repo)
+	if err := backend.CreateRepo(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := backend.SaveBlob(ctx, storage.BlobLocks, "abcd", strings.NewReader("x")); err != nil {
+		t.Fatal(err)
+	}
+	e := echo.New()
+	if err := RegisterRoutes(e, store, backend, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	get := func(target string) string {
+		rec := httptest.NewRecorder()
+		e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, target, nil))
+		return rec.Body.String()
+	}
+
+	const link = "/-/ui/repos/a%3Fb%23c%2Cd/50%2525/"
+	for _, page := range []string{"/-/ui/", "/-/ui/repos/"} {
+		if !strings.Contains(get(page), `href="`+link+`"`) {
+			t.Errorf("GET %s: missing link %s", page, link)
+		}
+	}
+	// The link leads to the same repository, and so does its form.
+	if body := get(link); !strings.Contains(body, `action="`+link+`delete-lock"`) || !strings.Contains(body, "abcd") {
+		t.Errorf("GET %s: form or lock missing:\n%s", link, body)
+	}
+	req := httptest.NewRequest(http.MethodPost, link+"delete-lock", strings.NewReader("lock_name=abcd&csrf_token=t"))
+	req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationForm)
+	req.AddCookie(&http.Cookie{Name: "csrf_token", Value: "t"})
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, req)
+	if got := rec.Header().Get("Location"); !strings.HasPrefix(got, link+"?") {
+		t.Errorf("redirect to %q, want %s", got, link)
+	}
+}
+
+func TestDeleteLock_LimitsBody(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	e := echo.New()
+	if err := RegisterRoutes(e, nil, nil, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	var body bytes.Buffer
+	form := multipart.NewWriter(&body)
+	w, err := form.CreateFormFile("lock_name", "x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.Write(make([]byte, 40<<20))
+	form.Close()
+
+	req := httptest.NewRequest(http.MethodPost, "/-/ui/repos/host/delete-lock", &body)
+	req.Header.Set(echo.HeaderContentType, form.FormDataContentType())
+	e.ServeHTTP(httptest.NewRecorder(), req)
+	if files, _ := os.ReadDir(os.TempDir()); len(files) != 0 {
+		t.Errorf("upload left %d temporary files", len(files))
 	}
 }

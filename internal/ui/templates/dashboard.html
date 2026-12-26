@@ -72,7 +72,7 @@
         <tbody>
             {{range .Stats}}
             <tr>
-                <td><a href="/-/ui/repos/{{.RepoPath}}/">{{.RepoPath}}</a></td>
+                <td><a href="{{.RepoPath | repoURL}}">{{.RepoPath}}</a></td>
                 <td class="text-end">{{.BytesWritten | fmtBytes}}</td>
                 <td class="text-end">{{.BytesRead | fmtBytes}}</td>
                 <td>{{.LastAccess | fmtTime}}</td>

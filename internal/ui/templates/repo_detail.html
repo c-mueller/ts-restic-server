@@ -96,7 +96,7 @@
                 <td><code>{{.Name}}</code></td>
                 <td class="text-end">{{.Size | fmtBytes}}</td>
                 <td class="text-end">
-                    <form method="POST" action="/-/ui/repos/{{$.Repo.RepoPath}}/delete-lock"
+                    <form method="POST" action="{{$.Repo.RepoPath | repoURL}}delete-lock"
                           onsubmit="return confirm('Delete this lock? Only do this if no backup is currently running.');">
                         <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
                         <input type="hidden" name="lock_name" value="{{.Name}}">

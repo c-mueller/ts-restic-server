@@ -37,6 +37,7 @@ func NewHandler(store *stats.Store, backend storage.Backend) (*Handler, error) {
 var funcMap = template.FuncMap{
 	"fmtBytes": formatBytes,
 	"fmtTime":  formatTime,
+	"repoURL":  repoURL,
 }
 
 func (h *Handler) loadTemplates() error {
@@ -72,11 +73,20 @@ func (h *Handler) render(c *echo.Context, name string, data interface{}) error {
 	return tmpl.ExecuteTemplate(c.Response(), "layout", data)
 }
 
+const reposPath = "/-/ui/repos/"
+
 // repoParam checks and normalizes a repository path from the URL like the
-// API does (middleware.SplitRepoPath).
-func repoParam(p string) (string, bool) {
-	segments, err := middleware.SplitRepoPath(p)
+// API does (middleware.SplitRepoPath). It reads the decoded URL path: Echo's
+// path parameter may still be escaped.
+func repoParam(c *echo.Context, suffix string) (string, bool) {
+	p := strings.TrimPrefix(c.Request().URL.Path, reposPath)
+	segments, err := middleware.SplitRepoPath(strings.TrimSuffix(p, suffix))
 	return strings.Join(segments, "/"), err == nil
+}
+
+// repoURL returns the URL of a repository's page, with a trailing slash.
+func repoURL(repoPath string) string {
+	return reposPath + middleware.EscapeRepoPath(repoPath) + "/"
 }
 
 // repoCtx creates a context with the given repo prefix for backend operations.
@@ -141,7 +151,7 @@ func (h *Handler) RepoList(c *echo.Context) error {
 
 // RepoDetail shows stats for a single repository including locks.
 func (h *Handler) RepoDetail(c *echo.Context) error {
-	repoPath, ok := repoParam(c.Param("*"))
+	repoPath, ok := repoParam(c, "")
 	if !ok {
 		return echo.NewHTTPError(http.StatusBadRequest, "invalid repository path")
 	}
@@ -185,18 +195,20 @@ func (h *Handler) RepoDetail(c *echo.Context) error {
 
 // DeleteLock handles POST requests to delete a lock blob.
 func (h *Handler) DeleteLock(c *echo.Context) error {
-	p, found := strings.CutSuffix(c.Param("*"), "/delete-lock")
-	if !found {
+	if !strings.HasSuffix(c.Request().URL.Path, "/delete-lock") {
 		return echo.ErrNotFound
 	}
-	repoPath, ok := repoParam(p)
+	repoPath, ok := repoParam(c, "/delete-lock")
 	if !ok {
 		return echo.NewHTTPError(http.StatusBadRequest, "invalid repository path")
 	}
+	// The form is tiny. A larger one would spill to temporary files that
+	// nobody deletes.
+	c.Request().Body = http.MaxBytesReader(c.Response(), c.Request().Body, 64<<10)
 	lockName := c.FormValue("lock_name")
 	formToken := c.FormValue("csrf_token")
 
-	redirectURL := fmt.Sprintf("/-/ui/repos/%s/", repoPath)
+	redirectURL := repoURL(repoPath)
 
 	// Validate CSRF token.
 	cookie, err := c.Cookie("csrf_token")
