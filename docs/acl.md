@@ -26,9 +26,10 @@ Each incoming request is associated with a list of **identities**. These vary by
 
 | Mode | Identities | Example |
 |---|---|---|
-| Tailscale (WhoIs) | IP, FQDN, short hostname, login name, tags | `["100.64.0.1", "server.zuul-vibes.ts.net", "server", "alice@example.com", "tag:backup"]` |
+| Tailscale (WhoIs) | All Tailscale IPs of the node (IPv4 and IPv6), FQDN, short hostname, login name, tags | `["100.64.0.1", "fd7a:115c:a1e0::1", "server.zuul-vibes.ts.net", "server", "alice@example.com", "tag:backup"]` |
 | Plain (with rDNS) | IP, FQDN | `["10.0.0.5", "nas.home.arpa"]` |
-| Plain (no rDNS / error) | IP only | `["10.0.0.5"]` |
+| Plain (no PTR record) | IP only | `["10.0.0.5"]` |
+| Failed lookup (both modes) | IP and `?`, see [Failed Lookups](#failed-lookups) | `["10.0.0.5", "?"]` |
 
 An ACL rule matches when **any** identity of the request matches **any** identity of the rule (N:M matching).
 
@@ -50,10 +51,15 @@ There are four permission levels (ascending):
 | Read | `GET`, `HEAD` | `read-only` |
 | Write | `POST`, `PUT`, `PATCH`, `DELETE /locks/*` | `append-only` |
 | Delete | `DELETE` (blobs) | `full-access` |
+| Delete a repository | `DELETE` (repository path) | `full-access`, also on every rule path below it |
 
 Lock deletion (`DELETE /locks/*`) is treated as a write operation, not a delete. This allows append-only clients to manage their own locks.
 
 Writing the repository config (`POST /config`) is a write only while the repository has no config. Replacing an existing config needs `full-access`, because a replaced config makes the repository unreadable.
+
+The same holds for blobs: with `append-only`, an upload never replaces an existing blob. The server answers `200` and keeps the stored one. The only exception is a blob whose content does not match its name (restic uses the SHA-256 of the content), such as the rest of an aborted upload; an append-only client can replace it on S3, WebDAV, rclone and memory. Filesystem, SMB and NFS never leave such a rest and never replace a blob for any client.
+
+Deleting a repository removes everything below its path. It is refused if a rule gives the client less than `full-access` on a path further down, so `full-access` on `/team` is not enough to delete `/team` when `/team/archive` is `append-only`.
 
 ### Path Matching
 
@@ -62,6 +68,14 @@ Rule paths match on segment boundaries as a prefix:
 - `/server-a` matches `/server-a` and `/server-a/sub/path`
 - `/server-a` does **not** match `/server-ab` (no segment boundary)
 - `/` matches everything
+
+Some storage opens the same directory under several spellings: SMB shares and the usual macOS and Windows file systems ignore letter case, some ignore the Unicode form, and NTFS ignores trailing dots and spaces and everything after a colon. The server therefore evaluates the rules twice, for the path as it was sent and for a form without these differences, and the lower permission counts. A different spelling never gives more access than the rules intend:
+
+- With `deny` on `/private`, `/Private` is denied too.
+- `full-access` on `/Host-A` does not extend to `/host-a`.
+- A path segment that looks like a Windows short name (`PRIVAT~1`) could be any repository next to it. Unless a rule names it, it gets the lowest permission of all rules at that place.
+
+A rule that can never match a request stops the server at startup: an empty path, a path with `.`, `..`, `\`, a wildcard or a segment inside a repository (such as `/host/data`), an empty identity, a network (`10.0.0.0/8`) or a partial wildcard (`*.example.com`) as identity.
 
 ### Cascading
 
@@ -131,14 +145,18 @@ If `LocalClient()` fails, the system automatically falls back to rDNS via MagicD
 
 ### Graceful Degradation
 
-If a WhoIs or rDNS lookup fails (timeout, NXDOMAIN, no PTR record), only the IP is used as identity. The server does not reject the request — ACL rules are evaluated with the IP as the sole identity.
+If the client has no PTR record (NXDOMAIN) or is not a Tailscale peer, only the IP is used as identity. The server does not reject the request — ACL rules are evaluated with the IP as the sole identity.
+
+### Failed Lookups
+
+If a WhoIs or rDNS lookup fails (timeout, server error), the server does not know which names the client has. It then evaluates the rules with the IP, and rules on names, logins and tags count only where they give less: a `deny` for `tag:untrusted` applies to every client whose lookup failed, a `full-access` for `server-a` to none. In Tailscale mode this includes rules on the other address of the node (IPv4 or IPv6). Such a client has the additional identity `?` in the logs. A client that closes its connection does not cancel the lookup.
 
 ### Cache
 
 Identity results (WhoIs and rDNS) are cached to avoid repeated lookups per request:
 
 - **Default TTL:** 600 seconds (10 minutes)
-- **Negative results** (no PTR record, errors) are also cached
+- **Negative results** (no PTR record, failed lookups) are also cached
 - TTL is configurable via `rdns_cache_ttl`
 
 ## Configuration
@@ -166,7 +184,7 @@ acl:
 | `dns_server` | string | `""` | Custom DNS server in `host:port` format. Empty = system DNS. In Tailscale mode, WhoIs is used (fallback: MagicDNS `100.100.100.100:53`). |
 | `rdns_cache_ttl` | int | `600` | TTL for identity cache in seconds |
 | `verbose_denials` | bool | `true` | Include identity details (path, operation, IP, hostname, user, tags) in denial response. Set to `false` for minimal response with only `error` and `request_id`. Server-side logging always includes full details regardless. |
-| `trusted_proxies` | []string | `[]` | CIDR notations of trusted proxies for `X-Forwarded-For` |
+| `trusted_proxies` | []string | `[]` | CIDR notations of trusted proxies for `X-Forwarded-For`. Use `/32` (IPv6: `/128`) for a single address; an address with a wider mask, such as `10.0.0.1/8`, is an error. |
 | `rules` | []Rule | `[]` | List of ACL rules |
 
 ### Rule Options
@@ -174,12 +192,12 @@ acl:
 | Option | Type | Description |
 |---|---|---|
 | `paths` | []string | Repository paths the rule applies to (prefix match) |
-| `identities` | []string | Identities to match. `"*"` = all. |
+| `identities` | []string | Identities to match. `"*"` = all. Single addresses only, no networks. |
 | `permission` | string | `deny`, `read-only`, `append-only`, or `full-access` |
 
 ### Disabling ACL
 
-The ACL is disabled when the entire `acl:` block is absent from the config. Without ACL, all requests are allowed.
+The ACL is disabled when neither an `acl:` block nor `acl_file` is configured. Without ACL, all requests are allowed.
 
 ## Trusted Proxies
 
@@ -411,12 +429,14 @@ On access denials, the ACL middleware logs an `acl denied` warning with `request
 The request pipeline looks like this:
 
 ```text
-Request → RepoPrefix → Recover → RequestID → Logger → Identity → ACL → Handler
+Request → RepoPrefix → Recover → RequestID → Logger → RejectWebPages → Identity → ACL → AllowedHosts → Handler
 ```
 
 1. **RepoPrefix** extracts the repo path prefix and rewrites the URL
-2. **Identity** resolves the client IP via WhoIs (Tailscale) or rDNS (plain) and stores the identities in the context
-3. **ACL** reads the identities from the context and checks against the rules
+2. **RejectWebPages** rejects API requests with which a web page writes or deletes through a browser: they would run with the identity of the machine that shows the page
+3. **Identity** resolves the client IP via WhoIs (Tailscale) or rDNS (plain) and stores the identities in the context
+4. **ACL** reads the identities from the context and checks against the rules
+5. **AllowedHosts** rejects host names that are not in `allowed_hosts`, if that is set. Without it, a web page can read over plain HTTP through DNS rebinding
 
 ## Architecture
 
@@ -429,6 +449,8 @@ Request → RepoPrefix → Recover → RequestID → Logger → Identity → ACL
 | `internal/acl/acl_test.go` | Unit tests for the ACL engine |
 | `internal/middleware/identity.go` | WhoIs and rDNS resolver, cache, identity middleware |
 | `internal/middleware/acl.go` | ACL middleware: reads identities, enforces permissions, JSON error response |
+| `internal/middleware/repoprefix.go` | Repository path of a request, check of rule paths |
+| `internal/middleware/webpage.go` | `RejectWebPages` and `AllowedHosts` |
 | `internal/middleware/logger.go` | HTTP access log with identity field |
 | `internal/server/server.go` | Server struct with optional `*tsnet.Server` |
 | `internal/server/listener.go` | Accepts external `*tsnet.Server` |

@@ -2,7 +2,9 @@ package acl
 
 import (
 	"fmt"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestDefaultFullAccess(t *testing.T) {
@@ -147,6 +149,123 @@ func TestDenyIsAbsolute(t *testing.T) {
 	}
 	if got := e.Resolve([]string{"10.0.0.1"}, "/secret"); got != Deny {
 		t.Errorf("deny absolute: got %v, want deny", got)
+	}
+}
+
+func TestDenyIsAbsolute_AnyOrder(t *testing.T) {
+	e, err := New(ReadOnly, []Rule{
+		{Paths: []string{"/secret"}, Identities: []string{"*"}, Permission: Deny},
+		{Paths: []string{"/secret"}, Identities: []string{"*"}, Permission: FullAccess},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := e.Resolve([]string{"10.0.0.1"}, "/secret"); got != Deny {
+		t.Errorf("deny listed first: got %v, want deny", got)
+	}
+}
+
+func TestDeleteRepo_RespectsRulesBelow(t *testing.T) {
+	e, err := New(Deny, []Rule{
+		{Paths: []string{"/"}, Identities: []string{"admin"}, Permission: FullAccess},
+		{Paths: []string{"/team"}, Identities: []string{"team"}, Permission: FullAccess},
+		{Paths: []string{"/team/archive"}, Identities: []string{"team"}, Permission: AppendOnly},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		id, path string
+		want     bool
+	}{
+		{"team", "/team", false},
+		{"team", "/TEAM", false},
+		{"team", "/team/other", true},
+		{"team", "/team/archive", false},
+		{"team", "/", false},
+		{"admin", "/team", true},
+		{"admin", "/", true},
+	} {
+		if got := e.Allowed([]string{tt.id}, tt.path, OpDeleteRepo); got != tt.want {
+			t.Errorf("%s deletes %s: got %v, want %v", tt.id, tt.path, got, tt.want)
+		}
+	}
+}
+
+func TestResolve_OtherSpellingsGiveNoMore(t *testing.T) {
+	e, err := New(ReadOnly, []Rule{
+		{Paths: []string{"/private-data", "/caf\u00e9", "/stra\u00dfe"}, Identities: []string{"*"}, Permission: Deny},
+		{Paths: []string{"/Host-A", "/host~1"}, Identities: []string{"host-a"}, Permission: FullAccess},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		path string
+		want Permission
+	}{
+		{"/private-data", Deny},
+		{"/Private-Data/sub", Deny},
+		{"/private-data.", Deny},
+		{"/private-data ", Deny},
+		{"/private-data::$INDEX_ALLOCATION", Deny},
+		{"/private-\u200bdata", Deny},
+		{"/private-\ufe0fdata", Deny},
+		{"/PRIVAT~1", Deny},
+		{"/cafe\u0301", Deny},
+		{"/STRASSE", Deny},
+		{"/Host-A", FullAccess},
+		{"/host-a", ReadOnly},
+		{"/host~1", FullAccess},
+		{"/other", ReadOnly},
+		{"/other/PRIVAT~1", ReadOnly},
+		{"/Host-A/LONGNA~1", FullAccess},
+	} {
+		if got := e.Resolve([]string{"host-a"}, tt.path); got != tt.want {
+			t.Errorf("%q: got %v, want %v", tt.path, got, tt.want)
+		}
+	}
+}
+
+func TestResolve_UnknownNameGivesNoMore(t *testing.T) {
+	e, err := New(ReadOnly, []Rule{
+		{Paths: []string{"/"}, Identities: []string{"tag:untrusted", "laptop"}, Permission: Deny},
+		{Paths: []string{"/nas"}, Identities: []string{"10.0.0.1"}, Permission: FullAccess},
+		{Paths: []string{"/nas"}, Identities: []string{"10.0.0.9"}, Permission: Deny},
+		{Paths: []string{"/pc"}, Identities: []string{"pc"}, Permission: FullAccess},
+		{Paths: []string{"/ts"}, Identities: []string{"*"}, Permission: FullAccess},
+		{Paths: []string{"/ts"}, Identities: []string{"100.64.0.1"}, Permission: Deny},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		ids  []string
+		path string
+		want Permission
+	}{
+		{[]string{"10.0.0.1"}, "/x", ReadOnly},
+		{[]string{"10.0.0.1", UnknownName}, "/x", Deny},
+		{[]string{"10.0.0.1", UnknownName}, "/nas", FullAccess},
+		{[]string{"10.0.0.1", UnknownName}, "/pc", Deny},
+		{[]string{"10.0.0.1", UnknownName}, "/ts", FullAccess},
+		{[]string{"100.64.0.2", UnknownName}, "/ts", FullAccess},
+		{[]string{"fd7a:115c:a1e0::1"}, "/ts", FullAccess},
+		{[]string{"fd7a:115c:a1e0::1", UnknownName}, "/ts", Deny}, // could be the same node
+	} {
+		if got := e.Resolve(tt.ids, tt.path); got != tt.want {
+			t.Errorf("%v on %s: got %v, want %v", tt.ids, tt.path, got, tt.want)
+		}
+	}
+}
+
+func TestResolve_UnknownNameOnOtherSpelling(t *testing.T) {
+	e, err := New(FullAccess, []Rule{{Paths: []string{"/private"}, Identities: []string{"laptop"}, Permission: Deny}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := e.Resolve([]string{"10.0.0.1", UnknownName}, "/Private"); got != Deny {
+		t.Errorf("got %v, want deny", got)
 	}
 }
 
@@ -407,5 +526,29 @@ func BenchmarkResolve(b *testing.B) {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		e.Resolve([]string{"10.0.0.15"}, "/host-15/backup")
+	}
+}
+
+func TestResolve_LongPathIsCheap(t *testing.T) {
+	e, err := New(Deny, []Rule{{Paths: []string{"/a"}, Identities: []string{"host"}, Permission: FullAccess}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	e.Allowed([]string{"other"}, strings.Repeat("/a", 10_000), OpRead)
+	if d := time.Since(start); d > time.Second {
+		t.Errorf("a path of 20 KB took %v", d)
+	}
+}
+
+func TestResolve_AddressForms(t *testing.T) {
+	for _, id := range []string{"FD7A:115C:A1E0::1", "fd7a:115c:a1e0:0:0:0:0:1", "::ffff:10.0.0.1"} {
+		e, err := New(FullAccess, []Rule{{Paths: []string{"/"}, Identities: []string{id}, Permission: Deny}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := e.Resolve([]string{"fd7a:115c:a1e0::1", "10.0.0.1"}, "/"); got != Deny {
+			t.Errorf("rule on %s: got %v, want deny", id, got)
+		}
 	}
 }

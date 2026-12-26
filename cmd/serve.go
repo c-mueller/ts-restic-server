@@ -33,7 +33,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
 	"go.uber.org/zap"
-	"tailscale.com/client/tailscale"
+	"tailscale.com/client/local"
 	"tailscale.com/ipn"
 	"tailscale.com/tsnet"
 )
@@ -348,14 +348,20 @@ func buildIdentityMiddleware(cfg *config.Config, logger *zap.Logger, tsServer *t
 	return middleware.RDNSIdentity(dnsServer, ttl, false, cacheSize, logger)
 }
 
-func buildWhoIsFunc(lc *tailscale.LocalClient) middleware.WhoIsFunc {
+func buildWhoIsFunc(lc *local.Client) middleware.WhoIsFunc {
 	return func(ctx context.Context, remoteAddr string) (*middleware.WhoIsResult, error) {
 		resp, err := lc.WhoIs(ctx, remoteAddr)
+		if errors.Is(err, local.ErrPeerNotFound) {
+			return &middleware.WhoIsResult{}, nil
+		}
 		if err != nil {
 			return nil, err
 		}
 		result := &middleware.WhoIsResult{}
 		if resp.Node != nil {
+			for _, addr := range resp.Node.Addresses {
+				result.Addrs = append(result.Addrs, addr.Addr().String())
+			}
 			result.FQDN = strings.TrimSuffix(resp.Node.Name, ".")
 			result.ShortName = resp.Node.ComputedName
 			result.Tags = resp.Node.Tags

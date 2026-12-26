@@ -119,6 +119,9 @@ func classifyOperation(method, path string) acl.OperationType {
 		if strings.HasPrefix(path, "/locks/") || path == "/locks" {
 			return acl.OpWrite
 		}
+		if path == "/" {
+			return acl.OpDeleteRepo
+		}
 		return acl.OpDelete
 	default: // POST, PUT, PATCH
 		return acl.OpWrite
@@ -131,7 +134,7 @@ func opName(op acl.OperationType) string {
 		return "read"
 	case acl.OpWrite:
 		return "write"
-	case acl.OpDelete:
+	case acl.OpDelete, acl.OpDeleteRepo:
 		return "delete"
 	default:
 		return "unknown"

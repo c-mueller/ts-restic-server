@@ -3,11 +3,13 @@ package middleware
 import (
 	"container/list"
 	"context"
+	"errors"
 	"net"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/c-mueller/ts-restic-server/internal/acl"
 	"github.com/labstack/echo/v5"
 	"go.uber.org/zap"
 )
@@ -145,17 +147,21 @@ func RDNSIdentity(dnsServer string, cacheTTL time.Duration, includeShortHostname
 				return next(c)
 			}
 
-			// rDNS lookup with timeout
-			ctx, cancel := context.WithTimeout(c.Request().Context(), 3*time.Second)
+			// rDNS lookup with timeout. The client must not be able to cancel
+			// it: the result is cached and decides which rules apply.
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(c.Request().Context()), 3*time.Second)
 			names, err := resolver.LookupAddr(ctx, ip)
 			cancel()
 
 			var hostnames []string
 			if err != nil {
 				logger.Debug("rdns lookup failed", zap.String("ip", ip), zap.Error(err))
+				if dnsErr := (*net.DNSError)(nil); !errors.As(err, &dnsErr) || !dnsErr.IsNotFound {
+					hostnames = []string{acl.UnknownName}
+				}
 				// Negative cache — avoid repeated lookups
-				cache.Set(ip, nil)
-				setIdentity(c, []string{ip})
+				cache.Set(ip, hostnames)
+				setIdentity(c, buildIdentifiers(ip, hostnames, false))
 				return next(c)
 			}
 
@@ -191,13 +197,15 @@ func buildIdentifiers(ip string, hostnames []string, includeShort bool) []string
 
 // WhoIsResult contains resolved identity info from a Tailscale WhoIs lookup.
 type WhoIsResult struct {
+	Addrs     []string // all addresses of the node, IPv4 and IPv6
 	FQDN      string   // e.g. "server.tailnet.ts.net"
 	ShortName string   // e.g. "server"
 	Tags      []string // e.g. ["tag:server", "tag:backup"]
 	LoginName string   // e.g. "alice@example.com"
 }
 
-// WhoIsFunc resolves a remote address (ip:port) to identity info.
+// WhoIsFunc resolves a remote address (ip:port) to identity info. An error
+// means that the lookup failed, not that the address is unknown.
 type WhoIsFunc func(ctx context.Context, remoteAddr string) (*WhoIsResult, error)
 
 // whoIsCacheItem stores a single WhoIs cache entry with its key for FIFO eviction.
@@ -289,16 +297,17 @@ func WhoIsIdentity(whoIs WhoIsFunc, cacheTTL time.Duration, maxCacheSize int, lo
 				return next(c)
 			}
 
-			// WhoIs lookup with timeout
-			ctx, cancel := context.WithTimeout(c.Request().Context(), 5*time.Second)
+			// WhoIs lookup with timeout, not cancelable by the client (see RDNSIdentity)
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(c.Request().Context()), 5*time.Second)
 			result, err := whoIs(ctx, c.Request().RemoteAddr)
 			cancel()
 
 			if err != nil {
 				logger.Debug("whois lookup failed", zap.String("ip", ip), zap.Error(err))
 				// Negative cache — avoid repeated lookups
-				cache.Set(ip, []string{ip}, nil)
-				setIdentity(c, []string{ip})
+				ids := []string{ip, acl.UnknownName}
+				cache.Set(ip, ids, nil)
+				setIdentity(c, ids)
 				return next(c)
 			}
 
@@ -313,9 +322,14 @@ func WhoIsIdentity(whoIs WhoIsFunc, cacheTTL time.Duration, maxCacheSize int, lo
 }
 
 // buildWhoIsIdentifiers constructs the identity list from a WhoIs result:
-// [ip, fqdn, shortName, loginName, tags...].
+// [ip, other addresses..., fqdn, shortName, loginName, tags...].
 func buildWhoIsIdentifiers(ip string, result *WhoIsResult) []string {
 	ids := []string{ip}
+	for _, addr := range result.Addrs {
+		if addr != ip {
+			ids = append(ids, addr)
+		}
+	}
 	if result.FQDN != "" {
 		ids = append(ids, result.FQDN)
 	}
