@@ -142,11 +142,13 @@ restic -r rest:https://my-restic-server.my-tailnet.ts.net/my-host/backups init
 
 ## Configuration
 
-Configuration is loaded with the following priority: **CLI flags > config file > environment variables**.
+Configuration is loaded with the following priority: **CLI flags > environment variables > config file**.
 
 Without `--config`, the first existing file of `./config.yaml`, `./config.yml`, `/etc/ts-restic-server/config.yaml` and `/etc/ts-restic-server/config.yml` is used. If none exists, defaults and environment variables apply. A config file that is given or found but cannot be read is a startup error.
 
-Environment variables use the prefix `RESTIC_` with underscores replacing dots (e.g. `RESTIC_STORAGE_BACKEND=s3`).
+Environment variables use the prefix `RESTIC_` with underscores replacing dots (e.g. `RESTIC_STORAGE_BACKEND=s3`). Every option except `acl.rules` can be set this way.
+
+An unknown key in the config or ACL file is a startup error, and so is a `${VAR}` placeholder whose variable is missing or empty.
 
 See [`config.example.yaml`](config.example.yaml) for all available options:
 
@@ -156,6 +158,7 @@ listen_mode: plain       # "plain" or "tailscale"
 append_only: false
 log_level: info
 shutdown_timeout: 30     # graceful shutdown timeout in seconds
+allowed_hosts: []        # host names clients may use, empty = any
 
 tailscale:
   hostname: restic-server
@@ -453,7 +456,7 @@ Yes. Every URL path prefix creates an independent repository. For example, `/ser
 
 ### How does append-only mode work?
 
-With `append_only: true`, the server rejects all DELETE requests on blobs with HTTP 403, preventing data from being removed, and refuses to replace a repository config that already exists. Lock deletion remains allowed so that stale locks can still be cleaned up. This is useful as a safeguard against accidental or malicious data deletion.
+With `append_only: true`, the server rejects all DELETE requests on blobs with HTTP 403, preventing data from being removed, and refuses to replace a repository config or blob that already exists. Lock deletion remains allowed so that stale locks can still be cleaned up. This is useful as a safeguard against accidental or malicious data deletion.
 
 ## Disclaimer
 

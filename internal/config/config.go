@@ -1,12 +1,15 @@
 package config
 
 import (
+	"bytes"
 	"fmt"
 	"net"
 	"os"
+	"reflect"
 	"strings"
 
-	"github.com/labstack/gommon/bytes"
+	"github.com/c-mueller/ts-restic-server/internal/middleware"
+	sizes "github.com/labstack/gommon/bytes"
 	"github.com/spf13/viper"
 	"gopkg.in/yaml.v3"
 )
@@ -156,11 +159,49 @@ func SetDefaults() {
 	viper.SetDefault("ui.enabled", false)
 }
 
+// bindEnv makes viper look up every config key in the environment. On its own
+// it does so only for keys with a default or a value in the config file.
+//
+// It returns the sections as empty maps. An empty section in the file ("ui:")
+// has to become one, viper drops values from the environment below it.
+func bindEnv(t reflect.Type, prefix string) (map[string]any, error) {
+	sections := map[string]any{}
+	for i := range t.NumField() {
+		f := t.Field(i)
+		ft := f.Type
+		if ft.Kind() == reflect.Pointer {
+			ft = ft.Elem()
+		}
+		tag := f.Tag.Get("mapstructure")
+		if ft.Kind() != reflect.Struct {
+			viper.BindEnv(prefix + tag)
+			continue
+		}
+		if v := viper.Get(prefix + tag); v != nil && reflect.TypeOf(v).Kind() != reflect.Map {
+			return nil, fmt.Errorf("%s must be a section with options, not %v", prefix+tag, v)
+		}
+		sub, err := bindEnv(ft, prefix+tag+".")
+		if err != nil {
+			return nil, err
+		}
+		sections[tag] = sub
+	}
+	return sections, nil
+}
+
 func Load(envLenient bool) (*Config, error) {
 	SetDefaults()
+	sections, err := bindEnv(reflect.TypeFor[Config](), "")
+	if err != nil {
+		return nil, err
+	}
+	if err := viper.MergeConfigMap(sections); err != nil {
+		return nil, err
+	}
 
 	var cfg Config
-	if err := viper.Unmarshal(&cfg); err != nil {
+	// Exact: a misspelled key must not silently drop a setting.
+	if err := viper.UnmarshalExact(&cfg); err != nil {
 		return nil, fmt.Errorf("unmarshalling config: %w", err)
 	}
 
@@ -202,7 +243,9 @@ func loadACLFile(path string, envLenient bool) (*ACLConfig, error) {
 	}
 
 	var aclCfg ACLConfig
-	if err := yaml.Unmarshal(data, &aclCfg); err != nil {
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	dec.KnownFields(true)
+	if err := dec.Decode(&aclCfg); err != nil {
 		return nil, fmt.Errorf("parsing YAML: %w", err)
 	}
 
@@ -321,7 +364,7 @@ func (c *Config) MaxRequestBodyBytes() (int64, error) {
 	if c.MaxRequestBodySize == "" {
 		return 0, nil
 	}
-	n, err := bytes.Parse(c.MaxRequestBodySize)
+	n, err := sizes.Parse(c.MaxRequestBodySize)
 	if err != nil || n <= 0 {
 		return 0, fmt.Errorf("invalid max_request_body_size %q: must be a positive size such as 256MB or 1GiB", c.MaxRequestBodySize)
 	}
@@ -353,8 +396,12 @@ func (a *ACLConfig) Validate() error {
 		return fmt.Errorf("acl.default_role %q must be deny, read-only, append-only, or full-access", a.DefaultRole)
 	}
 	for i, cidr := range a.TrustedProxies {
-		if _, _, err := net.ParseCIDR(cidr); err != nil {
+		ip, ipNet, err := net.ParseCIDR(cidr)
+		if err != nil {
 			return fmt.Errorf("acl.trusted_proxies[%d] %q is not a valid CIDR: %w", i, cidr, err)
+		}
+		if !ip.Equal(ipNet.IP) {
+			return fmt.Errorf("acl.trusted_proxies[%d] %q is a single address with a network mask: use %q for the network, or /32 (IPv6: /128) for the address", i, cidr, ipNet)
 		}
 	}
 	if a.DNSServer != "" {
@@ -368,6 +415,22 @@ func (a *ACLConfig) Validate() error {
 		}
 		if len(r.Identities) == 0 {
 			return fmt.Errorf("acl.rules[%d].identities must not be empty", i)
+		}
+		for _, p := range r.Paths {
+			if err := middleware.CheckRulePath(p); err != nil {
+				return fmt.Errorf("acl.rules[%d].paths: %q can never match: %w", i, p, err)
+			}
+		}
+		for _, id := range r.Identities {
+			if strings.TrimSpace(id) == "" {
+				return fmt.Errorf("acl.rules[%d].identities must not contain an empty value", i)
+			}
+			if id != "*" && strings.Contains(id, "*") {
+				return fmt.Errorf("acl.rules[%d].identities: %q can never match: \"*\" stands only for all clients, not for part of a name", i, id)
+			}
+			if _, _, err := net.ParseCIDR(id); err == nil {
+				return fmt.Errorf("acl.rules[%d].identities: %q can never match: networks are not supported, only single addresses", i, id)
+			}
 		}
 		if !validPermissions[r.Permission] {
 			return fmt.Errorf("acl.rules[%d].permission %q must be deny, read-only, append-only, or full-access", i, r.Permission)

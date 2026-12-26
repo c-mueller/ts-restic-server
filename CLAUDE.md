@@ -48,11 +48,13 @@ See `docs/docker.md` for Compose setup.
 - `internal/middleware/repoprefix.go` — Extracts repo path prefix, rewrites URL for routing
 - `internal/middleware/identity.go` — WhoIs (Tailscale) and rDNS (plain) identity resolution, cache
 - `internal/middleware/securityheaders.go` — HTTP security response headers (X-Content-Type-Options, etc.)
+- `internal/middleware/webpage.go` — Rejects writing API requests sent by web pages; optional `allowed_hosts` check
 - `internal/middleware/acl.go` — ACL middleware: enforces permissions, JSON error response
 - `internal/acl/acl.go` — ACL engine: rule evaluation, path/identity matching, cascading
 - `internal/acl/acl_test.go` — Unit tests for ACL engine
 - `internal/storage/backend.go` — Backend interface
 - `internal/storage/types.go` — BlobType, Blob struct, sentinel errors
+- `internal/storage/chunkreader.go` — Chunked downloads for backends that share one connection (SMB, NFS)
 - `internal/storage/memory/` — In-memory backend (configurable cap, sync.RWMutex)
 - `internal/storage/filesystem/` — Filesystem backend (atomic writes, fsync, data/00-ff)
 - `internal/storage/s3/` — S3 backend (aws-sdk-go-v2, custom endpoints, static creds)
@@ -70,7 +72,7 @@ See `docs/docker.md` for Compose setup.
 
 ## Configuration
 
-Priority: CLI flags > config file (`--config`) > env vars (prefix `RESTIC_`, e.g. `RESTIC_STORAGE_BACKEND`).
+Priority: CLI flags > env vars (prefix `RESTIC_`, e.g. `RESTIC_STORAGE_BACKEND`) > config file (`--config`). Unknown keys are a startup error.
 
 Without `--config`: first of `./config.yaml`, `./config.yml`, `/etc/ts-restic-server/config.yaml`, `/etc/ts-restic-server/config.yml`.
 
@@ -79,7 +81,7 @@ See `config.example.yaml` for all options.
 ## Key Design Decisions
 
 - **Multi-repo**: URL path prefix (e.g. `/host/backup`) scopes storage per repo
-- **Append-only**: DELETE on blobs returns 403, lock deletion stays allowed
+- **Append-only**: DELETE on blobs returns 403, lock deletion stays allowed; existing config and intact blobs are never replaced
 - **Memory backend**: shared quota across all repos, ErrQuotaExceeded on overflow
 - **Filesystem**: atomic writes (temp + fsync + rename), optional data/00-ff sharding
 - **S3**: supports custom endpoints (MinIO, Hetzner, etc.), static or chain credentials
@@ -88,7 +90,7 @@ See `config.example.yaml` for all options.
 - **SMB/CIFS**: go-smb2 pure-Go client, NTLM auth, atomic writes via temp+rename, auto-reconnect
 - **Tailscale**: tsnet ListenTLS on :443, state_dir for persistent keys, WhoIs identity resolution
 - **Tailscale bootstrap**: `init` registers the node once; `serve` fails without state/key unless `interactive_login`; `auth_key` in config still works but warns (see `docs/tailscale.md`)
-- **ACL engine**: per-identity + per-repo-path access control with cascading rules (deepest path wins)
+- **ACL engine**: per-identity + per-repo-path access control with cascading rules (deepest path wins); also evaluated on folded paths, the lower permission counts
 - **Identity resolution**: Tailscale WhoIs (tags, user, hostname, IP) or rDNS (plain mode)
 - **ACL denial**: JSON error response with requester identity; request_id for log correlation
 - **Graceful shutdown**: configurable timeout (default 30s) prevents indefinite hangs on blocked requests

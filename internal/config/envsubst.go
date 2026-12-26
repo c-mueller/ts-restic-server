@@ -14,8 +14,8 @@ var envVarPattern = regexp.MustCompile(`\$\{([^}]+)\}`)
 // with the corresponding environment variable value.
 //
 // When lenient is false (strict mode), an error is returned if any referenced
-// variable is not set. When lenient is true, unresolved placeholders are left
-// as-is.
+// variable is not set or empty: an empty value would switch off a login or the
+// ACL. When lenient is true, unresolved placeholders are left as-is.
 func ResolveEnvVars(v interface{}, lenient bool) error {
 	return resolveValue(reflect.ValueOf(v), lenient)
 }
@@ -65,10 +65,11 @@ func substituteString(s string, lenient bool) (string, error) {
 		}
 		name := envVarPattern.FindStringSubmatch(match)[1]
 		val, ok := os.LookupEnv(name)
+		if val == "" && !lenient {
+			errOut = fmt.Errorf("environment variable %q not set or empty (referenced in config)", name)
+			return match
+		}
 		if !ok {
-			if !lenient {
-				errOut = fmt.Errorf("environment variable %q not set (referenced in config)", name)
-			}
 			return match
 		}
 		return val

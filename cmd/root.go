@@ -42,7 +42,8 @@ func initConfig() {
 
 	viper.SetEnvPrefix("RESTIC")
 	viper.SetEnvKeyReplacer(strings.NewReplacer(".", "_", "-", "_"))
-	viper.AutomaticEnv()
+	// No AutomaticEnv: RESTIC_ACL would then hide the whole acl section.
+	// config.Load binds every key.
 
 	path, err := config.FindConfigFile(cfgFile, config.DefaultSearchDirs)
 	if err != nil {
