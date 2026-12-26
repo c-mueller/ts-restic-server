@@ -35,6 +35,27 @@ func New(basePath string) (*Backend, error) {
 
 func (b *Backend) CreateRepo(ctx context.Context) error {
 	rp := b.repoPath(ctx)
+
+	// MkdirAll follows symlinks, so check what already exists of the longest
+	// path with directories below it. DeleteRepo may have removed basePath.
+	if err := os.MkdirAll(b.basePath, 0o700); err != nil {
+		return err
+	}
+	existing := filepath.Join(rp, "data")
+	for {
+		_, err := os.Lstat(existing)
+		if err == nil {
+			break
+		}
+		if !os.IsNotExist(err) {
+			return err
+		}
+		existing = filepath.Dir(existing)
+	}
+	if err := b.validatePath(existing); err != nil {
+		return err
+	}
+
 	dirs := []string{
 		rp,
 		filepath.Join(rp, "keys"),

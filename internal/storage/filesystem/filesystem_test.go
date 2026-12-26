@@ -8,7 +8,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/c-mueller/ts-restic-server/internal/middleware"
 	"github.com/c-mueller/ts-restic-server/internal/storage"
 )
 
@@ -94,6 +96,60 @@ func TestValidatePath_SymlinkEscape_NewFile(t *testing.T) {
 	err = b.validatePath(filepath.Join(link, "newfile"))
 	if !errors.Is(err, ErrPathEscape) {
 		t.Errorf("expected ErrPathEscape for new file in symlinked dir, got: %v", err)
+	}
+}
+
+func TestCreateRepo_StaysInStorage(t *testing.T) {
+	dir, outside := t.TempDir(), t.TempDir()
+	b, err := New(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inside := middleware.ContextWithRepoPrefix(t.Context(), "team/host")
+	if err := b.CreateRepo(inside); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.CreateRepo(inside); err != nil {
+		t.Errorf("creating a repo twice: %v", err)
+	}
+	for link, target := range map[string]string{
+		"escape":    outside,
+		"host/data": outside,
+		"alias":     filepath.Join(dir, "team"),
+	} {
+		p := filepath.Join(dir, link)
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, p); err != nil {
+			t.Skipf("symlink not supported: %v", err)
+		}
+	}
+
+	for _, repo := range []string{"escape", "escape/a/b", "host"} {
+		if err := b.CreateRepo(middleware.ContextWithRepoPrefix(t.Context(), repo)); !errors.Is(err, ErrPathEscape) {
+			t.Errorf("%s: got %v, want ErrPathEscape", repo, err)
+		}
+	}
+	if files, _ := os.ReadDir(outside); len(files) != 0 {
+		t.Errorf("created %d directories outside the storage directory", len(files))
+	}
+	if err := b.CreateRepo(middleware.ContextWithRepoPrefix(t.Context(), "alias/other")); err != nil {
+		t.Errorf("a symlink that stays inside: %v", err)
+	}
+
+	if err := b.DeleteRepo(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.CreateRepo(inside); err != nil {
+		t.Errorf("after the root was deleted: %v", err)
+	}
+	deep := middleware.ContextWithRepoPrefix(t.Context(), strings.Repeat("a/", 1000)+"a")
+	start := time.Now()
+	b.CreateRepo(deep) // works or fails depending on the system's path limit
+	b.CreateRepo(deep)
+	if d := time.Since(start); d > 5*time.Second {
+		t.Errorf("a deep path took %v", d)
 	}
 }
 
